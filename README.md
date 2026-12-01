@@ -106,7 +106,7 @@ All releases are [self-contained](https://github.com/PacAnimal/hydra/releases) �
 > **Priority:** Hydra runs above normal process priority so a busy machine doesn't stutter the cursor.
 > `--install` handles this automatically on macOS and Windows; on Linux, add `Nice=-10` to your systemd unit.
 
-> **Linux with display:** X11 with XInput2, or Wayland through the desktop portals and libei (`libei`, `libffi`, `libxkbcommon`, and `libwayland-client` on a Hyprland slave): GNOME 46+, KDE Plasma 6.1+ and Hyprland (xdg-desktop-portal-hyprland 1.5+), each as master or slave. GNOME and KDE show the permission dialog on the first start, which later starts skip except on a GNOME 46-48 master; Hyprland asks none, master or slave. No `input` group is needed, though a Hyprland master in it reads the hotkeys at home from the keyboards (unless `readKeyboardsForHotkeys` is `false`), so every hotkey except a monitor switch to a remote works there ([Hyprland hotkeys](docs/CONFIGURATION.md#hyprland-hotkeys)). Wayland has [limitations](docs/CONFIGURATION.md#wayland-limitations).
+> **Linux with display:** X11 with XInput2 (and `libcairo2` for the on-screen notices), or Wayland through the desktop portals and libei (`libei`, `libffi`, `libxkbcommon`, and `libwayland-client` on a Hyprland slave): GNOME 46+, KDE Plasma 6.1+ and Hyprland (xdg-desktop-portal-hyprland 1.5+), each as master or slave. GNOME and KDE show the permission dialog on the first start, which later starts skip except on a GNOME 46-48 master; Hyprland asks none, master or slave. No `input` group is needed, though a Hyprland master in it reads the hotkeys at home from the keyboards (unless `readKeyboardsForHotkeys` is `false`), so every hotkey except a monitor switch to a remote works there ([Hyprland hotkeys](docs/CONFIGURATION.md#hyprland-hotkeys)). Wayland has [limitations](docs/CONFIGURATION.md#wayland-limitations).
 
 > **Linux headless (no display):** See [Remote-only / Raspberry Pi setup](docs/CONFIGURATION.md#headless-linux-no-display-server).
 
@@ -152,7 +152,7 @@ All hotkeys use **Ctrl+Alt+Super** (Super = ⌘ on macOS, Win key on Windows), a
 
 | Hotkey | Action |
 |--------|--------|
-| `Ctrl+Alt+Super+L` | Toggle cursor lock — pin to current screen, or release to roam freely |
+| `Ctrl+Alt+Super+K` | Toggle cursor lock — pin to current screen, or release to roam freely |
 | `Ctrl+Alt+Super+M` | Toggle relative mouse mode on the current remote screen (useful for games) |
 | `Ctrl+Alt+Super+C` | Copy selected files/folders to Hydra's cross-machine clipboard (macOS, Windows) |
 | `Ctrl+Alt+Super+V` | Paste previously copied files to the current machine |

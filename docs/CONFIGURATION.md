@@ -27,7 +27,7 @@ See the [project README](../README.md) for installation and a quick-start guide.
 
 - .NET 10
 - **macOS**: Accessibility permission (System Settings → Privacy & Security → Accessibility)
-- **Linux (with display)**: X11 with XInput2
+- **Linux (with display)**: X11 with XInput2; the OSD needs `libcairo2` (`libcairo.so.2`); without it Hydra runs with no OSD and logs a warning at startup
 - **Linux (Wayland)**: through the XDG desktop portals (InputCapture on a master, RemoteDesktop on a slave, or wlroots virtual input where the portal has no RemoteDesktop) and libei; `libei` (`libei.so.1`), `libffi` (`libffi.so.8`) and `libxkbcommon` installed. Supported: GNOME 46+ and KDE Plasma 6.1+ (master and slave); Hyprland as master and slave: a master through `xdg-desktop-portal-hyprland` 1.5+'s InputCapture, a slave through the compositor's wlroots virtual pointer and keyboard (`zwlr_virtual_pointer_manager_v1`, `zwp_virtual_keyboard_manager_v1`), since its portal has no RemoteDesktop; that needs `libwayland-client` (`libwayland-client.so.0`), types with the keyboard layout set in Hyprland and asks no permission. On GNOME and KDE the first start shows the desktop's permission dialog; Hyprland asks none, master or slave. Hydra writes a hidden desktop entry, `~/.local/share/applications/org.cathedral.Hydra.desktop` (under `$XDG_DATA_HOME` when set), so the portal knows the app: its permissions and the hotkeys at home need it. On a master whose portal has InputCapture version 2, and on every slave, Hydra keeps the grant's restore token in `.hydra-portal.json` beside `hydra.conf`, so later starts restore it without asking; GNOME 46-48 ship InputCapture version 1, which shows the dialog on every master start and offers no portal clipboard. No `input` group is needed, except on a Hyprland master for every hotkey at home but a monitor switch to a remote (see [Hyprland hotkeys](#hyprland-hotkeys)). The clipboard goes through the portal, or `wl-clipboard` (`wl-copy`/`wl-paste`) when the portal offers none. See [Wayland limitations](#wayland-limitations)
 - **Linux (headless/console)**: `remoteOnly: true` in config; user must be in the `input` group (`sudo usermod -aG input $USER`) for `/dev/input/event*` access; `libxkbcommon` installed (`apt install libxkbcommon0`)
 
@@ -43,6 +43,7 @@ See the [project README](../README.md) for installation and a quick-start guide.
 - No window focus on a monitor switch, no screensaver sync, and a slave sees no local input to count as activity.
 - If a visit ends before Hydra has taken over the master's clipboard (it never takes over a password manager's copy), or the slave's copy is of another kind (text vs image) than what the master's clipboard held at that visit, that copy can't be written after the return, and Hydra shows "Clipboard Transfer Failed". Formats the master's clipboard didn't hold then are dropped.
 - `hideCursor` has no effect.
+- No OSD shows: hotkey and clipboard notices are logged only.
 - Scroll speed is tuned on GNOME (mutter); on a KDE or Hyprland master a wheel notch may scroll a remote screen faster or slower.
 - Screens are named after the compositor's outputs (`DP-1`, `HDMI-A-1`, …), as `screenDefinitions` and neighbour rules match them; a screen with no output to match is reported as `zone-0`, … (master) or `region-0`, … (slave).
 - The `screenCount` condition (and a slave's dormancy, which rests on it) counts the compositor's outputs, or XWayland's screens when the compositor cannot be asked.
@@ -52,8 +53,8 @@ See the [project README](../README.md) for installation and a quick-start guide.
 `xdg-desktop-portal-hyprland` does not bind Hydra's hotkeys itself, so a Hyprland master reads the hotkeys at home from the keyboards instead (without a grab, so the desktop still gets every key), and every hotkey except a monitor switch to a remote works at home. That needs read access to `/dev/input`, e.g. the user in the `input` group; Hydra logs `Hotkeys at home: read from the keyboards (evdev)` when it has it. Reading the keyboards means Hydra sees every key typed on the machine, the lock screen included, though it only acts on its hotkeys and sends nothing from home to a slave; set `readKeyboardsForHotkeys: false` in the profile (default: `true`) to leave `/dev/input` alone and have the portal serve them instead. Without read access, or with that setting off, the portal serves the hotkeys at home, and they work there only once bound in Hyprland's config. Hydra then warns at startup with the lines to add, in both forms. It warns even when they are already bound, since the portal never reports a shortcut's keys. For the default hotkeys, on Hyprland 0.56 and later, in `hyprland.lua`:
 
 ```lua
-hl.bind("CTRL + ALT + SUPER + L", hl.dsp.global("org.cathedral.Hydra:ToggleCursorLock-0"))
-hl.bind("CTRL + ALT + SUPER + K", hl.dsp.global("org.cathedral.Hydra:LockSlaves-0"))
+hl.bind("CTRL + ALT + SUPER + K", hl.dsp.global("org.cathedral.Hydra:ToggleCursorLock-0"))
+hl.bind("CTRL + ALT + SUPER + L", hl.dsp.global("org.cathedral.Hydra:LockSlaves-0"))
 hl.bind("CTRL + ALT + SUPER + C", hl.dsp.global("org.cathedral.Hydra:CopyFiles-0"))
 hl.bind("CTRL + ALT + SUPER + V", hl.dsp.global("org.cathedral.Hydra:PasteFiles-0"))
 ```
@@ -61,8 +62,8 @@ hl.bind("CTRL + ALT + SUPER + V", hl.dsp.global("org.cathedral.Hydra:PasteFiles-
 On older Hyprland, in `hyprland.conf`:
 
 ```
-bind = CTRL ALT SUPER, l, global, org.cathedral.Hydra:ToggleCursorLock-0
-bind = CTRL ALT SUPER, k, global, org.cathedral.Hydra:LockSlaves-0
+bind = CTRL ALT SUPER, k, global, org.cathedral.Hydra:ToggleCursorLock-0
+bind = CTRL ALT SUPER, l, global, org.cathedral.Hydra:LockSlaves-0
 bind = CTRL ALT SUPER, c, global, org.cathedral.Hydra:CopyFiles-0
 bind = CTRL ALT SUPER, v, global, org.cathedral.Hydra:PasteFiles-0
 ```
@@ -387,11 +388,11 @@ of them can be rebound or turned off — see [Customising hotkeys](#customising-
 
 | Default hotkey | Action name | Action |
 |--------|--------|--------|
-| `Ctrl+Alt+Super+L` | `toggleCursorLock` | Toggle cursor lock — lock to current screen, or unlock to roam freely |
+| `Ctrl+Alt+Super+K` | `toggleCursorLock` | Toggle cursor lock — lock to current screen, or unlock to roam freely |
 | `Ctrl+Alt+Super+M` | `toggleRelativeMouse` | Toggle relative mouse mode on the current remote screen (useful for games) |
 | `Ctrl+Alt+Super+C` | `copyFiles` | Copy selected files/folders to Hydra's cross-machine clipboard (macOS, Windows) |
 | `Ctrl+Alt+Super+V` | `pasteFiles` | Paste previously copied files to the current machine |
-| `Ctrl+Alt+Super+K` | `lockSlaves` | Lock every connected slave |
+| `Ctrl+Alt+Super+L` | `lockSlaves` | Lock every connected slave |
 | `Ctrl+Alt+Super+Z` | `missionControl` | Send Mission Control to the current remote screen (macOS slave) |
 | `Ctrl+Alt+Super+Up` | `switchMonitorUp` | Move to the screen above (see [Switching monitors](#switching-monitors)) |
 | `Ctrl+Alt+Super+Down` | `switchMonitorDown` | Move to the screen below |
@@ -437,7 +438,7 @@ nothing.
 {
   "mode": "Master",
   "hotkeys": {
-    "toggleCursorLock": ["Ctrl+Alt+Super+L", "ScrollLock"],
+    "toggleCursorLock": ["Ctrl+Alt+Super+K", "ScrollLock"],
     "toggleRelativeMouse": ["F13"]
   },
   "hosts": [...]
@@ -479,7 +480,7 @@ reason. `ScrollLock`, `NumLock` and `CapsLock` can — they are toggles, and bin
 
 A binding Hydra cannot parse is logged as a warning at startup and ignored, and that action keeps its default,
 so a typo never leaves an action unreachable or stops Hydra starting. Lock states are not part of a chord:
-`Ctrl+Alt+Super+L` still fires with CapsLock on.
+`Ctrl+Alt+Super+K` still fires with CapsLock on.
 
 ### Bindable keys
 
