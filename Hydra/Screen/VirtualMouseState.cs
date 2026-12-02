@@ -73,6 +73,20 @@ public class VirtualMouseState
         return CurrentScreen != prev ? prev : null;
     }
 
+    // a position its host reported on one of this visit's screens; false for a screen not among them
+    public bool MoveTo(string screenName, double x, double y)
+    {
+        var screen = RemoteScreens.FirstOrDefault(s => s.Width > 0 && s.Height > 0 && s.Name.Equals(screenName, StringComparison.OrdinalIgnoreCase));
+        if (screen is null) return false;
+        CurrentScreen = screen;
+        X = Math.Clamp(x, 0, screen.Width - 1);
+        Y = Math.Clamp(y, 0, screen.Height - 1);
+        if (_scaleMap.TryGetValue(screen.Name, out var scale))
+            MouseScale = scale;
+        RelativeMouseScale = _relativeScaleMap.GetValueOrDefault(screen.Name);
+        return true;
+    }
+
     public void LeaveScreen()
     {
         CurrentScreen = null;

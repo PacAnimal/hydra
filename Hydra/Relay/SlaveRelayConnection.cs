@@ -25,6 +25,12 @@ public class SlaveRelayConnection : RelayConnection
     private readonly IOsdNotification _osd;
     private readonly IDormancyState _dormancy;
     private readonly IWindowFocus _windowFocus;
+    private readonly ICursor? _cursor;
+    private readonly TimeProvider _time;
+    private readonly LocalCursorWatch _cursorWatch = new();
+    private readonly ITimer? _cursorWatchTimer;
+    private readonly IntervalGate _cursorMovedLog = new(TimeSpan.FromSeconds(10));
+    private static readonly TimeSpan CursorWatchInterval = TimeSpan.FromMilliseconds(200);
 
     // keys and buttons currently held down on the slave (for release-all on screen leave). access under _heldLock,
     // which serialises their injection against the release-all paths run by disconnect/screen-leave handlers.
@@ -61,10 +67,15 @@ public class SlaveRelayConnection : RelayConnection
     public SlaveRelayConnection(IHydraProfile profile, ILogger<RelayConnection> log, IPlatformOutput output, IScreenDetector screens, IWorldState peerState,
         ICursorHider cursorHider, IScreenSaverSync screenSaverSync, IClipboardSync clipboardSync, FileTransferService fileTransfer,
         IFileSelectionDetector selectionDetector, IOsdNotification osd, IActivityTracker activityTracker, IDormancyState dormancy,
-        TimeProvider? clock = null, IWindowFocus? windowFocus = null, IRelayReady? relayReady = null)
+        TimeProvider? clock = null, IWindowFocus? windowFocus = null, IRelayReady? relayReady = null, ICursor? cursor = null)
         : base(profile, log, peerState, relayReady)
     {
         _windowFocus = windowFocus ?? new NullWindowFocus();
+        _time = clock ?? TimeProvider.System;
+        _cursor = cursor;
+        // ICursor comes from the platform's output handler, on every slave platform
+        if (cursor != null)
+            _cursorWatchTimer = _time.CreateTimer(_ => CheckLocalCursorSafely(), null, CursorWatchInterval, CursorWatchInterval);
         _output = output;
         _screens = screens;
         _cursorHider = cursorHider;
@@ -334,6 +345,7 @@ public class SlaveRelayConnection : RelayConnection
             case MessageKind.MouseMoveDelta:
                 HandleInputMessage<MouseMoveDeltaMessage>(body, sourceHost, delta =>
                 {
+                    _cursorWatch.Forget();
                     if (Profile.DebugMouse && Log.IsEnabled(LogLevel.Information))
                         Log.LogInformation("[mouse] delta from {Host}: dx={Dx} dy={Dy}", sourceHost, delta.Dx, delta.Dy);
                     _output.MoveMouseRelative(delta.Dx, delta.Dy);
@@ -377,6 +389,7 @@ public class SlaveRelayConnection : RelayConnection
             case MessageKind.LeaveScreen:
                 await ReleaseAll();
                 _onScreenMasters.Remove(sourceHost);
+                if (!_onScreenMasters.Any()) _cursorWatch.Forget();
                 _hiddenUntilMouse.Remove(sourceHost);
                 if (!_onScreenMasters.Any() && _isReady)
                     _cursorHider.Hide();
@@ -513,6 +526,7 @@ public class SlaveRelayConnection : RelayConnection
         var masters = await PeerState.GetMasters();
         _onScreenMasters.Clear();
         _hiddenUntilMouse.Clear();
+        _cursorWatch.Forget();
         await ReleaseAll();
         if (masters.Length > 0)
             _cursorHider.Show();
@@ -522,6 +536,7 @@ public class SlaveRelayConnection : RelayConnection
 
     protected override async Task OnShutdown(CancellationToken cancel)
     {
+        if (_cursorWatchTimer != null) await _cursorWatchTimer.DisposeAsync();
         // the worker finishes what is queued, unless a clipboard read outlasts the shutdown
         _clipboardWork.Writer.TryComplete();
         try
@@ -847,10 +862,31 @@ public class SlaveRelayConnection : RelayConnection
     {
         var snapshot = _cachedScreens;
         var screen = snapshot?.Screens.FirstOrDefault(s => s.Name.EqualsIgnoreCase(screenName));
-        if (screen != null)
-            _output.MoveMouse(screen.X + x, screen.Y + y);
-        else
-            _output.MoveMouse(x, y);
+        var at = screen != null ? new ScreenPoint(screen.X + x, screen.Y + y) : new ScreenPoint(x, y);
+        _output.MoveMouse(at.X, at.Y);
+        _cursorWatch.Placed(at, NowMs());
+    }
+
+    private long NowMs() => (long)_time.GetElapsedTime(0, _time.GetTimestamp()).TotalMilliseconds;
+
+    // a timer callback that throws ends the process
+    private void CheckLocalCursorSafely()
+    {
+        try { CheckLocalCursor(); }
+        catch (Exception ex) { Log.LogWarning(ex, "Local cursor check failed"); }
+    }
+
+    // the cursor moved here by hand during a visit: the masters on screen go on from where it is (LocalCursorWatch)
+    internal void CheckLocalCursor()
+    {
+        if (_cursor == null || !_onScreenMasters.Any()) return;
+        if (_cursorWatch.Moved(_cursor.GetCursorPosition(), NowMs()) is not { } at) return;
+        if (_cachedScreens?.Screens.FirstOrDefault(s => s.Contains(at.X, at.Y)) is not { } screen) return;
+        string[] masters = [.. _onScreenMasters];
+        if (_cursorMovedLog.TryEnter() && Log.IsEnabled(LogLevel.Information))
+            Log.LogInformation("Cursor moved here by hand to ({X}, {Y}) on {Screen}; telling {Masters}",
+                at.X - screen.X, at.Y - screen.Y, screen.Name, string.Join(", ", masters));
+        this.Send(masters, MessageKind.CursorMoved, new CursorMovedMessage(screen.Name, at.X - screen.X, at.Y - screen.Y));
     }
 
     // the monitor switch hotkey arriving: the window last worked in on that screen comes forward

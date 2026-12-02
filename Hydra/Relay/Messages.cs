@@ -51,6 +51,7 @@ public enum MessageKind : byte
     ClipboardStreamChunk = 38,  // either → either: part of a streamed clipboard message
     ClipboardStreamAbort = 39,  // either → either: stop that stream
     ClipboardPushNone = 40,     // master → slave: no push follows your pull request
+    CursorMoved = 41,           // slave → master on its screen: the cursor was moved here by hand, go on from where it is
 }
 
 public static class MessageKinds
@@ -156,6 +157,8 @@ public record MouseScrollMessage(short XDelta, short YDelta);
 public record EnterScreenMessage(string Screen, int X, int Y, int Width, int Height, bool Focus = false, bool CursorHidden = false);
 public record ScreensaverSyncMessage(bool Active);
 public record LeaveScreenMessage;
+// screen-local, as MouseMoveMessage
+public record CursorMovedMessage(string Screen, int X, int Y);
 // ResendFrom: the first pull to this host whose answer the master did not take, so a clipboard synced by the full answer
 // to it or a later one is answered again, never Unchanged as synced
 public record ClipboardPullMessage(int PullId, ulong? MasterHash = null, ulong? MasterPrimaryHash = null, int? ResendFrom = null);
