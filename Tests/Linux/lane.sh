@@ -40,8 +40,10 @@ mkdir -p /run/udev/data
 	done
 ) &
 
-# the group the host's udev gives input nodes, as the host's own event nodes have it: the commonest group but root
-input_gid="$(stat -c %g /dev/input/event* 2>/dev/null | grep -vx 0 | sort | uniq -c | sort -rn | awk 'NR == 1 { print $2 }')"
+# the group the host's udev gives input nodes, as the host's own event nodes have it: the commonest group but root.
+# None when the host has no event nodes (Docker Desktop's VM) or only root's: stat or grep then fails, which under
+# pipefail would end the lane before it ran anything, so that is taken as no group
+input_gid="$(stat -c %g /dev/input/event* 2>/dev/null | grep -vx 0 | sort | uniq -c | sort -rn | awk 'NR == 1 { print $2 }' || true)"
 
 # an interface with a scoped IPv6 link-local address, which the relay's route lookup is tested against
 sysctl -qw net.ipv6.conf.all.disable_ipv6=0 net.ipv6.conf.default.disable_ipv6=0
