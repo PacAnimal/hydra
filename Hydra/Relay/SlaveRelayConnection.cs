@@ -314,6 +314,9 @@ public class SlaveRelayConnection : RelayConnection
         if (Profile.SharingOff && RefuseWhileSharingOff(sourceHost, kind, body)) return;
         if (_dormancy.IsDormant && DropWhileDormant(sourceHost, kind, body)) return;
 
+        // dormant input took the full wake above
+        if (!_dormancy.IsDormant && IsWakeSignal(kind) && kind != MessageKind.ActivityPing) WakeDisplayIfAsleep();
+
         switch (kind)
         {
             case MessageKind.MasterConfig:
@@ -700,6 +703,14 @@ public class SlaveRelayConnection : RelayConnection
     {
         if (_wake.TryEnter())
             _screenSaverSync.WakeDisplay();
+    }
+
+    // awake, a master's input or entry can still land on a slept panel (the profile did not hang on the screen count,
+    // so it never went dormant): wake it if it sleeps, at most once a WakeInterval
+    private void WakeDisplayIfAsleep()
+    {
+        if (_wake.TryEnter())
+            _screenSaverSync.WakeDisplayIfAsleep();
     }
 
     // parses and dispatches an input event; shows cursor if the master is actively on screen

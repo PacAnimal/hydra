@@ -15,6 +15,7 @@ public sealed class MacScreenSaverSync : SimpleHostedService, IScreenSaverSync
     private CFNotificationCallback? _callback;  // keep-alive to prevent GC
     private nint _center;
     private bool _wasLocked;
+    private readonly Relay.IntervalGate _wakeLog = new(TimeSpan.FromSeconds(30));
 
     public event Action? ScreensaverActivated;
     public event Action? ScreensaverDeactivated;
@@ -163,6 +164,13 @@ public sealed class MacScreenSaverSync : SimpleHostedService, IScreenSaverSync
             result = NativeMethods.IOPMAssertionDeclareUserActivity(name, NativeMethods.KIOPMUserActiveLocal, out _);
         if (result != 0) _log.LogWarning("IOPMAssertionDeclareUserActivity failed ({Result})", result);
         ResetIdleTimer();
+    }
+
+    public void WakeDisplayIfAsleep()
+    {
+        if (!MacDisplayHelper.AnyDisplayAsleep()) return;
+        if (_wakeLog.TryEnter()) _log.LogInformation("Display asleep under remote input — waking it");
+        WakeDisplay();
     }
 
     protected override Task Execute(CancellationToken cancel)

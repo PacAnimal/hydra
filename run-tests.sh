@@ -18,7 +18,8 @@
 #               else of the old tree, and every synced file lands with a fresh mtime, so each run
 #               compiles exactly what it was sent.
 #
-#               Needs an SSH host whose login shell is cygwin's bash, with the .NET SDK installed, named
+#               Needs an SSH host whose login shell is pwsh 7 (an erebus agent's own SSH server) and the
+#               .NET SDK, named
 #               by HYDRA_WINDOWS_TEST_HOST — TEST_ in the name because this box is only ever somewhere to
 #               RUN THE SUITE, and nothing about running Hydra itself reads it. There is deliberately no
 #               default: a hostname baked in here would be one maintainer's machine, and everyone else
@@ -52,42 +53,53 @@ SLN="Hydra.sln"
 # a lane exiting 3 under that runner would be printed as "skipped" and exit the gate zero.
 LANE_SKIPPED=97
 WIN_HOST="${HYDRA_WINDOWS_TEST_HOST:-}"
-WIN_DIR="${HYDRA_WINDOWS_TEST_PATH:-/cygdrive/c/tmp/hydra}"
-# a trailing slash would put the $WIN_DIR.sync staging dir inside the tree it replaces
+WIN_DIR="${HYDRA_WINDOWS_TEST_PATH:-C:\\tmp\\hydra}"
+# a trailing separator would put the $WIN_DIR.sync.tgz staging file inside the tree it replaces
 normalise_win_dir() {
 	local dir="$1"
-	while [ "$dir" != "${dir%/}" ] && [ "$dir" != / ]; do dir="${dir%/}"; done
+	while [ "$dir" != "${dir%\\}" ] && [ "${#dir}" -gt 3 ]; do dir="${dir%\\}"; done
 	printf '%s' "$dir"
 }
 WIN_DIR="$(normalise_win_dir "$WIN_DIR")"
 
 # The sync deletes $WIN_DIR outright, so it must be a dedicated directory at least two levels below a
-# drive's cygwin mount: /cygdrive/c/ would otherwise wipe C:, and /cygdrive/c/tmp everything else in tmp.
-# Anything else cygwin might map onto a drive (/c, /proc/cygdrive, //host) is refused rather than resolved.
-# A backslash is a separator to cygwin, so it would slip a .. past the component check, and a quote would
-# break out of the remote commands that name the path.
+# drive: C:\ would otherwise wipe C:, and C:\tmp everything else in tmp. Only a drive-letter path with
+# backslashes is taken; anything else Windows might map onto a drive (\\host\share, \\?\, a relative or
+# drive-relative path, forward slashes) is refused rather than resolved. Each component is plain letters,
+# digits, '-', '_', '.' and space, so no quote (pwsh reads four kinds) can break out of the remote commands
+# that name the path, and no '.' or '..' component can climb out of it.
 win_dir_refusal() {
 	local dir="$1"
 	case "$dir" in
-		/) echo "is the filesystem root"; return ;;
-		//*) echo "must not start with //"; return ;;
-		/*) ;;
-		*) echo "must be an absolute path"; return ;;
+		*/*) echo "must use backslashes, not /"; return ;;
+		\\*) echo "must not start with \\"; return ;;
+		[a-zA-Z]:\\*) ;;
+		*) echo "must be an absolute path on a drive (C:\\...)"; return ;;
 	esac
-	case "$dir" in
-		*//*) echo "must not contain an empty component"; return ;;
-		*\'*) echo "must not contain a single quote"; return ;;
-		*\\*) echo "must not contain a backslash"; return ;;
+	local below="${dir:3}" part rest
+	[ -n "$below" ] || { echo "is a drive root"; return; }
+	rest="$below"
+	while [ -n "$rest" ]; do
+		part="${rest%%\\*}"
+		if [ "$part" = "$rest" ]; then rest=""; else rest="${rest#*\\}"; fi
+		case "$part" in
+			"") echo "must not contain an empty component"; return ;;
+			.|..) echo "must not contain . or .. components"; return ;;
+			# Windows drops a trailing dot or space, so C:\tmp\... or 'C:\tmp\ ' would be C:\tmp itself
+			*.|*\ ) echo "must not end a directory name with . or space"; return ;;
+			*[!a-zA-Z0-9._\ -]*) echo "must name each directory with letters, digits, '-', '_', '.' and space only"; return ;;
+		esac
+	done
+	case "$below" in
+		*\\*) ;;
+		*) echo "must be at least two directories below a drive"; return ;;
 	esac
-	case "$dir/" in
-		*/./*|*/../*) echo "must not contain . or .. components"; return ;;
-		/cygdrive/[a-zA-Z]/*) ;;
-		*) echo "must be under a drive's /cygdrive/<letter> mount"; return ;;
-	esac
-	local below="${dir#/cygdrive/?}"
-	case "${below#/}" in
-		*/*) ;;
-		*) echo "must be at least two directories below a drive" ;;
+	# a device name opens the device, whatever directory it is in
+	local upper
+	upper="$(printf '%s' "$below" | tr '[:lower:]' '[:upper:]')"
+	case "\\$upper\\" in
+		*\\CON\\*|*\\PRN\\*|*\\AUX\\*|*\\NUL\\*|*\\COM[0-9]\\*|*\\LPT[0-9]\\*|*\\CON.*|*\\PRN.*|*\\AUX.*|*\\NUL.*|*\\COM[0-9].*|*\\LPT[0-9].*)
+			echo "must not name a Windows device (CON, NUL, COM1, ...)" ;;
 	esac
 }
 # Kept OUTSIDE the synced tree so a re-sync never wipes the package cache or the fabricated profile.
@@ -232,30 +244,43 @@ win_ssh() {
 	return "$rc"
 }
 
+# `text` as a pwsh single-quoted literal: nothing inside is expanded, and only a quote needs escaping (doubled):
+# pwsh reads ' and the curly and low single quotes all as one
+pwsh_quoted() {
+	local text="$1" q
+	# shellcheck disable=SC1112 # the curly quotes are the characters escaped, not quoting
+	for q in "'" '‘' '’' '‚' '‛'; do text="${text//$q/$q$q}"; done
+	printf "'%s'" "$text"
+}
+
+# One pwsh script for the box, sent as the ssh command. The box's login shell is pwsh (an erebus agent's own SSH
+# server); nothing here needs bash, cygwin or any POSIX tool on Windows. Every script stops at its first error
+# and ends with an explicit exit, so ssh's status is the script's: pwsh exits 1 for an error that stopped it and
+# 0 when it ran off the end, whatever the last native command returned.
+win_pwsh() {
+	win_ssh "\$ErrorActionPreference = 'Stop'; \$ProgressPreference = 'SilentlyContinue'
+$1"
+}
+
 # Windows lane: sync the working tree (sans build artifacts) to the Windows box and test there.
 # COPYFILE_DISABLE stops macOS tar from emitting ._ AppleDouble sidecars. Only what git would carry goes
 # up, so the box keeps its own bin/obj from run to run.
 #
-# The remote session's preamble is not decoration. Every line of it was paid for on erebus's lane
-# against this same box, and the two should not drift:
+# The box answers ssh with pwsh: an erebus agent's internal SSH server, as SYSTEM. Its environment is the
+# service's, so the session's own lines are few:
 #
-#   PATH        an ssh session gets a PATH a login shell would have extended, so dotnet is not on it
-#               either; nor are python3, node and cargo (C:\tools\python, C:\tools\node, C:\tools\cargo,
-#               with rustup's toolchains in C:\tools\rustup), which the Styx.md docs test runs and fails without
-#   PROFILEREAD cygwin's /etc/profile skips its PATH setup when this is set, which loads a SECOND
-#               cygwin1.dll into the process — fatal, and silent. `unset` alone is not enough: as
-#               SYSTEM the variable is readonly, so `env -u` strips it from the child that matters
-#   NuGet/APPDATA  as SYSTEM these are all empty, NuGet composes a null path, and every restore dies
-#               with "Value cannot be null. (Parameter 'path1')" and nothing naming the cause
+#   PATH        an ssh session's PATH lacks what installers added after the agent started: dotnet, and the
+#               python3, node and cargo (C:\tools\python, C:\tools\node, C:\tools\cargo, with rustup's
+#               toolchains in C:\tools\rustup) the Styx.md docs test runs and fails without
+#   NuGet/APPDATA  a fabricated profile outside the system profile, so a re-imaged box or a profile reset
+#               never takes the package cache with it, and NuGet never composes a path from an empty value
 #   MSBuild     worker nodes stay alive and hold output DLLs open, so the next run fails MSB3027
-#   exit code   /etc/bash.bash_logout runs `clear`, which fails without TERM — under `set -e` that
-#               failure becomes the session's exit status and a fully green run reports as failed
 run_windows() {
 	if [ -z "$WIN_HOST" ]; then
 		echo "── Windows tests: skipped (no HYDRA_WINDOWS_TEST_HOST) ───────────"
 		echo "   WinKeyResolver's ToUnicodeEx tests and ProcessLock's file locking need a real Windows" >&2
 		echo "   box; they self-skip in the mac lane, so this run does not cover them. Set" >&2
-		echo "   HYDRA_WINDOWS_TEST_HOST to an ssh host running cygwin sshd with the .NET SDK to include them." >&2
+		echo "   HYDRA_WINDOWS_TEST_HOST to an ssh host whose login shell is pwsh 7, with the .NET SDK, to include them." >&2
 		return $LANE_SKIPPED
 	fi
 
@@ -267,29 +292,41 @@ run_windows() {
 		return 1
 	fi
 
-	if ! ssh -o BatchMode=yes -o ConnectTimeout=10 "$WIN_HOST" true 2>/dev/null; then
+	# the probe both proves the box is there and that its shell is pwsh 7: any other shell prints the line
+	# unexpanded (or fails), and quoting every command below for pwsh would then be wrong
+	local probe
+	if ! probe="$(ssh -o BatchMode=yes -o ConnectTimeout=10 "$WIN_HOST" 'echo "edition=$($PSVersionTable.PSEdition)"' 2>/dev/null)"; then
 		echo "── Windows tests: FAILED ──────────────────────────────────────────"
 		echo "   HYDRA_WINDOWS_TEST_HOST names '$WIN_HOST', which is not reachable over ssh." >&2
 		echo "   Naming a box is a claim that it is there, so this is a failure and not a skip." >&2
 		return 1
 	fi
+	if [ "$(printf '%s' "$probe" | tr -d '\r')" != "edition=Core" ]; then
+		echo "── Windows tests: FAILED ──────────────────────────────────────────"
+		echo "   '$WIN_HOST' answered the shell probe with '$probe', not pwsh 7: the lane runs every command" >&2
+		echo "   on the box as pwsh, so its ssh login shell must be pwsh 7 (an erebus agent's SSH server is)." >&2
+		return 1
+	fi
 
+	local dir remote_archive
+	dir="$(pwsh_quoted "$WIN_DIR")"
+	remote_archive="$(pwsh_quoted "$WIN_DIR.sync.tgz")"
 	echo "── Windows tests (synced to $WIN_HOST:$WIN_DIR) ───────────────────"
 	# Each step checks itself. run_lane clears errexit so it can read the lane's exit code, and that
 	# clearing reaches in here — so an unchecked command would let a FAILED SYNC report a green lane
 	# against whatever tree the box happens to still be holding from the last run.
-	win_ssh "mkdir -p '$WIN_DIR'" || return 1
-	# The archive goes up as a FILE and is extracted from there: tar reading the pipe sshd hands the session
-	# can see it end early, so only `cat` reads that pipe, and the byte count is checked before extracting.
-	# --no-xattrs: macOS's provenance xattrs become pax headers GNU tar warns about once per file, burying
+	#
+	# The archive goes up on stdin into a FILE, written by .NET's own stream copy (a pwsh pipeline would decode
+	# it as text), and the byte count is checked before extracting.
+	# --no-xattrs: macOS's provenance xattrs become pax headers that bsdtar warns about once per file, burying
 	# the line that says what went wrong.
 	# -m on extract: files land with the time of the sync, not their original mtimes. An edit that kept an
 	# old mtime (a checkout, a stash pop, an editor preserving times) would otherwise look older than the
 	# box's last build, and MSBuild would skip compiling it and test the previous code.
 	# What goes up is what git would: tracked files that still exist plus new ones, never anything ignored
 	# (bin, obj, test-output, HydraWebConfig's node_modules). Tests/Setup/TestLog.FindSolutionRoot needs a
-	# .sln + a .git dir to locate the test-output folder, so an empty .git marker is dropped after extracting.
-	local archive size remote_archive="$WIN_DIR.sync.tgz"
+	# .sln + a .git dir to locate the test-output folder, so an empty .git marker is made after extracting.
+	local archive size
 	archive="$(mktemp)"
 	# Safe beside run_lane's own RETURN trap: this function runs in the left-hand subshell of run_lane's
 	# pipeline, so a trap set here never reaches the shell run_lane returns in.
@@ -299,51 +336,75 @@ run_windows() {
 		| while IFS= read -r -d '' f; do [ ! -e "$f" ] || printf '%s\0' "$f"; done \
 		| COPYFILE_DISABLE=1 tar czf "$archive" --no-xattrs --null -T - || return 1
 	size="$(wc -c < "$archive" | tr -d ' ')"
-	if ! win_ssh "cat > '$remote_archive'" < "$archive"; then
-		ssh "$WIN_HOST" "rm -f '$remote_archive'" 2>/dev/null || true
+	if ! win_pwsh "[IO.Directory]::CreateDirectory($dir) | Out-Null
+\$out = [IO.File]::Create($remote_archive)
+try { [Console]::OpenStandardInput().CopyTo(\$out) } finally { \$out.Dispose() }
+exit 0" < "$archive"; then
+		win_pwsh "Remove-Item -LiteralPath $remote_archive -Force -ErrorAction SilentlyContinue" 2>/dev/null || true
 		return 1
 	fi
 	# Every file but the box's own bin, obj and test-output is deleted before extracting, so a file deleted
 	# here is gone there too (the SDK's globbing would still compile it), and a deleted project's build output
 	# goes with it. Nothing is renamed: Windows refuses to rename a tree with just-built output in it while
-	# Defender or an exiting test host still has a file open.
+	# Defender or an exiting test host still has a file open. Windows' own tar.exe (bsdtar) extracts.
 	# The archive is removed on the box whether or not it arrived whole and extracted.
-	win_ssh "got=\$(wc -c < '$remote_archive') && [ \"\$got\" -eq $size ] \
-		|| { echo \"sync: $size bytes sent, \$got arrived\" >&2; rm -f '$remote_archive'; exit 1; }
-		mkdir -p '$WIN_DIR' && cd '$WIN_DIR' \\
-			&& find . -mindepth 1 \\( -type d \\( -name bin -o -name obj -o -path ./test-output \\) -prune \\) -o ! -type d -print0 | xargs -0 rm -f \\
-			&& find . -mindepth 1 -type d -empty -delete \\
-			&& tar xzmf '$remote_archive' -C '$WIN_DIR'; rc=\$?; rm -f '$remote_archive'
-		[ \$rc -eq 0 ] || exit \$rc
-		find . -mindepth 1 -type d \\( -name bin -o -name obj \\) -prune -print | while IFS= read -r kept; do
-			find \"\$(dirname \"\$kept\")\" -mindepth 1 \\( -name bin -o -name obj \\) -prune -o ! -type d -print -quit | grep -q . \\
-				|| rm -rf \"\$kept\" || exit 1
-		done || exit 1
-		find . -mindepth 1 -type d -empty -delete && mkdir -p '$WIN_DIR/.git'" || return 1
+	win_pwsh "\$root = $dir; \$archive = $remote_archive
+try {
+	\$got = (Get-Item -LiteralPath \$archive).Length
+	if (\$got -ne $size) { [Console]::Error.WriteLine(\"sync: $size bytes sent, \$got arrived\"); exit 1 }
+	# what the sync keeps: a bin or obj directory, the top-level test-output, and everything under them
+	function Test-Kept([string] \$path) {
+		\$rel = [IO.Path]::GetRelativePath(\$root, \$path) -split '[\\\\/]'
+		if (\$rel[0] -eq 'test-output') { return \$true }
+		return [bool](\$rel | Where-Object { \$_ -eq 'bin' -or \$_ -eq 'obj' })
+	}
+	# every file outside what is kept, walked without descending into it; collected before anything is removed
+	function Get-Unkept([string] \$dir) {
+		foreach (\$item in Get-ChildItem -LiteralPath \$dir -Force) {
+			if (Test-Kept \$item.FullName) { continue }
+			if (\$item.PSIsContainer) { Get-Unkept \$item.FullName } else { \$item }
+		}
+	}
+	@(Get-Unkept \$root) | Remove-Item -Force
+	# empty directories, deepest first
+	function Remove-EmptyDirs {
+		@(Get-ChildItem -LiteralPath \$root -Recurse -Directory -Force) | Sort-Object { \$_.FullName.Length } -Descending |
+			Where-Object { -not (Get-ChildItem -LiteralPath \$_.FullName -Force) } | Remove-Item -Force
+	}
+	Remove-EmptyDirs
+	& \"\$env:SystemRoot\\System32\\tar.exe\" -xzmf \$archive -C \$root
+	if (\$LASTEXITCODE -ne 0) { exit \$LASTEXITCODE }
+	# after the extract, a bin or obj with nothing synced beside it in its parent's tree is a deleted project's output
+	\$orphans = @(Get-ChildItem -LiteralPath \$root -Recurse -Directory -Force |
+		Where-Object { (\$_.Name -eq 'bin' -or \$_.Name -eq 'obj') -and -not (Test-Kept \$_.Parent.FullName) } |
+		Where-Object { -not (Get-Unkept \$_.Parent.FullName | Select-Object -First 1) })
+	\$orphans | Remove-Item -Recurse -Force
+	Remove-EmptyDirs
+	[IO.Directory]::CreateDirectory((Join-Path \$root '.git')) | Out-Null
+} finally {
+	Remove-Item -LiteralPath \$archive -Force -ErrorAction SilentlyContinue
+}
+exit 0" || return 1
 
-	win_ssh bash <<REMOTE
-export PATH="\$PATH:/cygdrive/c/Program Files/dotnet:/cygdrive/c/tools/python:/cygdrive/c/tools/node:/cygdrive/c/tools/cargo/bin"
-export CARGO_HOME='C:\\tools\\cargo'
-export RUSTUP_HOME='C:\\tools\\rustup'
-export NUGET_PACKAGES='$WIN_NUGET'
-export USERPROFILE='$WIN_PROFILE'
-export APPDATA='$WIN_PROFILE\\AppData\\Roaming'
-export LOCALAPPDATA='$WIN_PROFILE\\AppData\\Local'
-mkdir -p "\$(cygpath -u '$WIN_NUGET')" "\$(cygpath -u '$WIN_PROFILE')/AppData/Roaming" "\$(cygpath -u '$WIN_PROFILE')/AppData/Local"
-unset PROFILEREAD ORIGINAL_PATH 2>/dev/null || true
-export MSBUILDDISABLENODEREUSE=1
-export MSBUILDTERMINALLOGGER=off
-export TERM="\${TERM:-dumb}"
-set -euo pipefail
-cd '$WIN_DIR'
-echo "==> building"
+	local filter=""
+	[ -z "$WIN_FILTER" ] || filter="--filter $(pwsh_quoted "$WIN_FILTER")"
+	win_pwsh "\$env:Path = (@(\$env:Path, \"\$env:ProgramFiles\\dotnet\", 'C:\\tools\\python', 'C:\\tools\\node', 'C:\\tools\\cargo\\bin') -join ';')
+\$env:CARGO_HOME = 'C:\\tools\\cargo'
+\$env:RUSTUP_HOME = 'C:\\tools\\rustup'
+\$env:NUGET_PACKAGES = $(pwsh_quoted "$WIN_NUGET")
+\$env:USERPROFILE = $(pwsh_quoted "$WIN_PROFILE")
+\$env:APPDATA = $(pwsh_quoted "$WIN_PROFILE\\AppData\\Roaming")
+\$env:LOCALAPPDATA = $(pwsh_quoted "$WIN_PROFILE\\AppData\\Local")
+\$env:MSBUILDDISABLENODEREUSE = '1'
+\$env:MSBUILDTERMINALLOGGER = 'off'
+foreach (\$d in \$env:NUGET_PACKAGES, \$env:APPDATA, \$env:LOCALAPPDATA) { [IO.Directory]::CreateDirectory(\$d) | Out-Null }
+Set-Location -LiteralPath $dir
+'==> building'
 dotnet build Hydra.sln -v q --nologo
-echo "==> running tests"
-set +e
-env -u PROFILEREAD -u ORIGINAL_PATH dotnet test Hydra.sln --no-build --nologo ${WIN_FILTER:+--filter '$WIN_FILTER'}
-rc=\$?
-exit \$rc
-REMOTE
+if (\$LASTEXITCODE -ne 0) { exit \$LASTEXITCODE }
+'==> running tests'
+dotnet test Hydra.sln --no-build --nologo $filter
+exit \$LASTEXITCODE"
 }
 
 # ── the runner's own oracles ────────────────────────────────────────────────────────────────────
@@ -359,6 +420,7 @@ REMOTE
 # an explicit `set -e` in there does NOT undo the suppression. So an in-process harness cannot
 # reproduce how the case item below actually calls a lane, and it was that gap the broken version hid
 # in. One control, one `bash "$0"`, one exit code to compare.
+# shellcheck disable=SC1003,SC1112 # the Windows paths' trailing backslashes and the curly quote are inputs, not syntax
 selftest_case() {
 	case "$1" in
 		clean)    echo "Passed!  - Failed: 0, Passed: 10, Total: 10" ;;
@@ -378,25 +440,39 @@ selftest_case() {
 		# check can catch this.
 		syncfail) echo "==> sync"; false || return 1; echo "Passed!  - Failed: 0, Passed: 10, Total: 10" ;;
 		# a dropped link must name itself and still fail the lane
+		# a box whose shell is not pwsh is refused before anything is sent: every command is quoted for pwsh
+		winprobe)
+			# shellcheck disable=SC2016 # the line a shell that is not pwsh prints, unexpanded
+			ssh() { echo 'edition=$($PSVersionTable.PSEdition)'; }
+			WIN_HOST=box run_windows ;;
+		# a single quote inside a pwsh literal is doubled, so nothing breaks out of it
+		winquoting) pwsh_quoted "it's" ;;
+		winsmartquoting) pwsh_quoted "it’s" ;;
 		sshdrop)
 			ssh() { echo "Connection to localhost closed by remote host." >&2; return 255; }
 			WIN_HOST=box win_ssh true ;;
 		# a path the sync must never delete is refused before anything reaches the box
-		windrive|windriveslash|winshallow|winroot|winrelative|windotdot|winunc|winquote|winbackslash|winbare|winproc|windir)
+		windrive|windriveslash|winshallow|winrelative|windriverel|windotdot|winunc|winlongpath|winquote|winsmartquote|winslash|wincygdrive|windir|wintrailingdots|wintrailingdot|wintrailingspace|windevice|windevicedot)
 			local dir
 			case "$1" in
-				windrive) dir=/cygdrive/c ;;
-				windriveslash) dir=/cygdrive/c/ ;;
-				winshallow) dir=/cygdrive/c/tmp ;;
-				winroot) dir=/ ;;
-				winrelative) dir=tmp/hydra ;;
-				windotdot) dir=/cygdrive/c/tmp/../hydra ;;
-				winunc) dir=//x/y/z ;;
-				winquote) dir="/cygdrive/c/tmp/it's" ;;
-				winbackslash) dir='/cygdrive/c/tmp/x\..\..' ;;
-				winbare) dir=/c/tmp/hydra ;;
-				winproc) dir=/proc/cygdrive/c/tmp/hydra ;;
-				windir) dir=/cygdrive/c/tmp/hydra ;;
+				windrive) dir='C:' ;;
+				windriveslash) dir='C:\' ;;
+				winshallow) dir='C:\tmp' ;;
+				winrelative) dir='tmp\hydra' ;;
+				windriverel) dir='C:tmp\hydra' ;;
+				windotdot) dir='C:\tmp\..\hydra' ;;
+				winunc) dir='\\x\y\z' ;;
+				winlongpath) dir='\\?\C:\tmp\hydra' ;;
+				winquote) dir="C:\\tmp\\it's" ;;
+				winsmartquote) dir="C:\\tmp\\it’s" ;;
+				winslash) dir='C:/tmp/hydra' ;;
+				wincygdrive) dir=/cygdrive/c/tmp/hydra ;;
+				windir) dir='C:\tmp\hydra\' ;;
+				wintrailingdots) dir='C:\tmp\...' ;;
+				wintrailingdot) dir='C:\tmp\hydra.' ;;
+				wintrailingspace) dir='C:\tmp\ ' ;;
+				windevice) dir='C:\tmp\nul' ;;
+				windevicedot) dir='C:\tmp\COM1.txt' ;;
 			esac
 			ssh() { echo "ssh reached" >&2; return 255; }
 			WIN_HOST=box WIN_DIR="$(normalise_win_dir "$dir")" run_windows ;;
@@ -431,18 +507,27 @@ run_selftest() {
 		sigkill   1 FAILED
 		syncfail  1 FAILED
 		sshdrop   1 ssh link to box dropped
-		windrive      1 '/cygdrive/c' must be at least two
-		windriveslash 1 '/cygdrive/c' must be at least two
-		winshallow    1 '/cygdrive/c/tmp' must be at least two
-		winroot       1 '/' is the filesystem root
-		winrelative   1 must be an absolute path
+		windrive      1 'C:' must be an absolute path on a drive
+		windriveslash 1 is a drive root
+		winshallow    1 tmp' must be at least two
+		winrelative   1 must be an absolute path on a drive
+		windriverel   1 must be an absolute path on a drive
 		windotdot     1 must not contain . or ..
-		winunc        1 '//x/y/z' must not start with //
-		winquote      1 must not contain a single quote
-		winbackslash  1 must not contain a backslash
-		winbare       1 '/c/tmp/hydra' must be under a drive's
-		winproc       1 '/proc/cygdrive/c/tmp/hydra' must be under a drive's
+		winunc        1 must not start with
+		winlongpath   1 must not start with
+		winquote      1 letters, digits
+		winsmartquote 1 letters, digits
+		winslash      1 must use backslashes
+		wincygdrive   1 must use backslashes
 		windir        1 not reachable
+		wintrailingdots  1 must not end a directory name
+		wintrailingdot   1 must not end a directory name
+		wintrailingspace 1 must not end a directory name
+		windevice     1 must not name a Windows device
+		windevicedot  1 must not name a Windows device
+		winsmartquoting 0 'it’’s'
+		winprobe      1 not pwsh 7
+		winquoting    0 'it''s'
 	CASES
 
 	if [ "$fails" -ne 0 ]; then

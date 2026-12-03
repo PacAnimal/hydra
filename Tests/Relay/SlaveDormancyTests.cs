@@ -195,15 +195,84 @@ public class SlaveDormancyTests
         }
     }
 
+    // awake is not the same as lit: a profile with no screenCount never goes dormant, so its panel can sleep under
+    // a master's cursor. The move is injected and the display asked to wake if it sleeps; the full wake is the
+    // platform's to skip when nothing sleeps
     [Test]
-    public async Task NotDormant_MouseMove_IsInjectedWithoutWaking()
+    public async Task NotDormant_MouseMove_IsInjectedAndWakesASleepingDisplay()
     {
         var (relay, sync) = await Setup(dormant: false);
         await SendMove(relay);
         using (Assert.EnterMultipleScope())
         {
             Assert.That(relay.Output.MoveCount, Is.EqualTo(1));
+            Assert.That(sync.WakeDisplayIfAsleepCount, Is.EqualTo(1));
+            Assert.That(sync.WakeDisplayCount, Is.Zero, "awake, only a display that sleeps is woken");
+        }
+    }
+
+    [Test]
+    public async Task NotDormant_EnterScreen_WakesASleepingDisplay()
+    {
+        var (relay, sync) = await Setup(dormant: false);
+        await relay.SimulateReceive(Master, MessageKind.EnterScreen, """{"screen":"home:0","x":5,"y":5,"width":100,"height":100}""");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(relay.Output.MoveCount, Is.EqualTo(1));
+            Assert.That(sync.WakeDisplayIfAsleepCount, Is.EqualTo(1));
+        }
+    }
+
+    [TestCase(MessageKind.MouseMoveDelta, """{"dx":3,"dy":4}""")]
+    [TestCase(MessageKind.MouseButton, """{"button":0,"isPressed":true}""")]
+    [TestCase(MessageKind.MouseScroll, """{"xDelta":0,"yDelta":120}""")]
+    [TestCase(MessageKind.KeyEvent, """{"type":0,"modifiers":0,"character":"a"}""")]
+    [TestCase(MessageKind.KeyEventBatch, """{"events":[{"type":0,"modifiers":0,"character":"a"}]}""")]
+    public async Task NotDormant_Input_WakesASleepingDisplay(MessageKind kind, string json)
+    {
+        var (relay, sync) = await Setup(dormant: false);
+        await relay.SimulateReceive(Master, kind, json);
+        Assert.That(sync.WakeDisplayIfAsleepCount, Is.EqualTo(1));
+    }
+
+    [Test]
+    public async Task NotDormant_FloodOfInput_AsksOnlyOnce()
+    {
+        var (relay, sync) = await Setup(dormant: false);
+        for (var i = 0; i < 20; i++) await SendMove(relay);
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(relay.Output.MoveCount, Is.EqualTo(20));
+            Assert.That(sync.WakeDisplayIfAsleepCount, Is.EqualTo(1));
+        }
+    }
+
+    // a master pings on its own local input: someone at the master is not working here, so a slept panel stays dark
+    [Test]
+    public async Task NotDormant_ActivityPing_DoesNotWakeTheDisplay()
+    {
+        var (relay, sync) = await Setup(dormant: false);
+        await relay.SimulateReceive(Master, MessageKind.ActivityPing, "{}");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(sync.WakeDisplayIfAsleepCount, Is.Zero);
             Assert.That(sync.WakeDisplayCount, Is.Zero);
         }
+    }
+
+    [Test]
+    public async Task NotDormant_ClipboardHash_DoesNotWakeTheDisplay()
+    {
+        var (relay, sync) = await Setup(dormant: false);
+        await relay.SimulateReceive(Master, MessageKind.ClipboardHash, """{"hash":12345}""");
+        Assert.That(sync.WakeDisplayIfAsleepCount, Is.Zero);
+    }
+
+    [Test]
+    public async Task Dormant_Input_UsesTheFullWake()
+    {
+        var (relay, sync) = await Setup();
+        await SendMove(relay);
+        Assert.That(sync.WakeDisplayIfAsleepCount, Is.Zero, "dormant wakes unconditionally");
     }
 }

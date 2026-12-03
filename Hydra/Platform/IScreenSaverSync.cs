@@ -22,4 +22,8 @@ public interface IScreenSaverSync
 
     // slave-side: bring the displays back from sleep. used to wake a dormant machine on remote input.
     void WakeDisplay();
+
+    // slave-side: WakeDisplay when a display is asleep; a master's input or entry on an awake slave calls it, since the
+    // injected input alone does not power a slept panel back on everywhere (macOS)
+    void WakeDisplayIfAsleep();
 }

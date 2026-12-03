@@ -27,7 +27,7 @@ public class SlaveCursorMovedTests
         slave.CheckLocalCursor();
 
         var told = slave.Sent.Of<CursorMovedMessage>(MessageKind.CursorMoved, Master);
-        Assert.That(told, Is.EqualTo(new[] { new CursorMovedMessage("home:0", 300, 700) }));
+        Assert.That(told, Is.EqualTo([new CursorMovedMessage("home:0", 300, 700)]));
     }
 
     [Test]
