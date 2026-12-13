@@ -549,14 +549,21 @@ Linux, while between Linux machines the two stay separate. Copies a password man
 
 Copy files and folders between machines using the same muscle memory as a local copy/paste.
 
-1. Select files in Finder (macOS) or Explorer (Windows) — including desktop selections
+1. Select files in Finder (macOS), Explorer (Windows) or the file manager (Linux) — including desktop selections
 2. Press **Ctrl+Alt+Super+C** — Hydra copies the paths into its transfer buffer and shows a confirmation
 3. Move the cursor to the target machine
 4. Press **Ctrl+Alt+Super+V** — the files are transferred and placed in the folder currently open in the file manager on the target
 
 The notification shows how many items were copied (e.g. `3 items copied`). Transfers are compressed and verified with a SHA-256 checksum. Only one transfer can be in flight at a time; a progress panel shows speed and allows cancellation. Transfers are aborted automatically if the screensaver activates or the connection drops.
 
-**Platform support:** macOS and Windows. Linux is not supported as a source or destination.
+**Platform support:** macOS, Windows and Linux (X11 and Wayland), as a source and as a destination.
+
+On Linux Hydra asks the file manager the way a user would, through the clipboard: the copy hotkey clears the clipboard, presses Ctrl+C and reads the files that land; the paste puts the received files on the clipboard as a cut and presses Ctrl+V, so the file manager moves them into the folder it shows and asks about a name already taken with its own dialog. Either way the clipboard is put back as it was. Received files are staged first in a folder only you can open, under `~/.cache/hydra/incoming` (`$XDG_CACHE_HOME` when set); files no app took within a few seconds are deleted, and a paste that could not be pressed (a key held, the keyboard refused) keeps them there for a day and says so. A master presses only once the cursor is home. Any file manager that copies and pastes files through the clipboard works: Nautilus, Dolphin, Thunar, Nemo, Caja, PCManFM.
+
+- **GNOME and KDE (Wayland) masters** press the keys at home through a RemoteDesktop portal session opened for that press and closed after it, so the first copy or paste asks the desktop's permission once more (GNOME shows its remote control indicator while the keys are pressed). A refused permission says so and is asked again at the next press. There the press borrows that session's own clipboard, since the portal lets a master touch its clipboard at home only through it, so the clipboard is not put back: after a copy the file manager's copy stays, after a paste it is empty.
+- **A Hyprland slave** pastes through `wl-copy`, which serves only the file list, so the file manager copies the files rather than moving them, and the staged copy is left for the next day's sweep.
+- **Hydra running as root** stages files only root can read, so a session user's file manager cannot paste them. Run it as the desktop's user.
+- File names in a script the panel's sans-serif font has no glyphs for (Chinese, Japanese, Korean on a system without such a font) show as boxes in the progress panel; the files themselves arrive with their names.
 
 `"clipboardSync": "Off"` on the master, the source or the target turns file transfer off along with the clipboard (see [Turning clipboard and file sharing off](#turning-clipboard-and-file-sharing-off)).
 
