@@ -187,6 +187,7 @@ internal sealed class RecordingVirtualInput : IVirtualInputConnection
     {
     }
 }
+
 // a portal session's clipboard that serves nothing: who listens to it, and when it was let go of, as an entry in order
 internal sealed class SilentPortalClipboard(List<string> order) : IPortalClipboard, IAsyncDisposable
 {

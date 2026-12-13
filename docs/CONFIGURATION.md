@@ -390,7 +390,7 @@ of them can be rebound or turned off — see [Customising hotkeys](#customising-
 |--------|--------|--------|
 | `Ctrl+Alt+Super+K` | `toggleCursorLock` | Toggle cursor lock — lock to current screen, or unlock to roam freely |
 | `Ctrl+Alt+Super+M` | `toggleRelativeMouse` | Toggle relative mouse mode on the current remote screen (useful for games) |
-| `Ctrl+Alt+Super+C` | `copyFiles` | Copy selected files/folders to Hydra's cross-machine clipboard (macOS, Windows) |
+| `Ctrl+Alt+Super+C` | `copyFiles` | Copy selected files/folders to Hydra's cross-machine clipboard (macOS, Windows, Linux) |
 | `Ctrl+Alt+Super+V` | `pasteFiles` | Paste previously copied files to the current machine |
 | `Ctrl+Alt+Super+L` | `lockSlaves` | Lock every connected slave |
 | `Ctrl+Alt+Super+Z` | `missionControl` | Send Mission Control to the current remote screen (macOS slave) |
@@ -532,7 +532,7 @@ For Mac-to-Mac peers already using Apple's Universal Clipboard, set `"clipboardS
 
 Set `"clipboardSync": "Off"` on a profile to keep this machine's clipboard and files to itself. Whichever side sets it, master or slave, no clipboard crosses between them in either direction and the file transfer hotkeys show "File transfer is off" instead of copying or pasting. A slave says so to its master, which then sends it nothing; a master from before this setting still gets nothing from it, as the slave answers its requests without touching the clipboard. Hydra does not read or write the clipboard at all while it is off.
 
-On macOS and Windows, a clipboard holding copied files (from Finder or Explorer) is always preserved: Hydra neither treats it as an empty clipboard nor overwrites it with an automatic clipboard transition.
+A clipboard holding copied files (from Finder, Explorer or a Linux file manager) is always preserved: Hydra neither treats it as an empty clipboard nor overwrites it with an automatic clipboard transition.
 
 Synced content:
 - **Plain text** — all platforms
@@ -558,12 +558,13 @@ The notification shows how many items were copied (e.g. `3 items copied`). Trans
 
 **Platform support:** macOS, Windows and Linux (X11 and Wayland), as a source and as a destination.
 
-On Linux Hydra asks the file manager the way a user would, through the clipboard: the copy hotkey clears the clipboard, presses Ctrl+C and reads the files that land; the paste puts the received files on the clipboard as a cut and presses Ctrl+V, so the file manager moves them into the folder it shows and asks about a name already taken with its own dialog. Either way the clipboard is put back as it was. Received files are staged first in a folder only you can open, under `~/.cache/hydra/incoming` (`$XDG_CACHE_HOME` when set); files no app took within a few seconds are deleted, and a paste that could not be pressed (a key held, the keyboard refused) keeps them there for a day and says so. A master presses only once the cursor is home. Any file manager that copies and pastes files through the clipboard works: Nautilus, Dolphin, Thunar, Nemo, Caja, PCManFM.
+On Linux Hydra asks the file manager the way a user would, through the clipboard: the copy hotkey clears the clipboard, presses Ctrl+C and reads the files that land; the paste puts the received files on the clipboard as a cut and presses Ctrl+V, so the file manager moves them into the folder it shows and asks about a name already taken with its own dialog. Either way the clipboard is put back as it was (under wl-clipboard, as the one type it can serve). Received files are staged first in a folder only you can open, under `~/.cache/hydra/incoming` (`$XDG_CACHE_HOME` when set); files no app took within a few seconds are deleted, and a paste that could not be pressed (a key held, the keyboard refused) keeps them there and says so, until a paste a day or more later sweeps them. A master presses only once the cursor is home. Any file manager that copies and pastes files through the clipboard works: Nautilus, Dolphin, Thunar, Nemo, Caja, PCManFM.
 
 - **GNOME and KDE (Wayland) masters** press the keys at home through a RemoteDesktop portal session opened for that press and closed after it, so the first copy or paste asks the desktop's permission once more (GNOME shows its remote control indicator while the keys are pressed). A refused permission says so and is asked again at the next press. There the press borrows that session's own clipboard, since the portal lets a master touch its clipboard at home only through it, so the clipboard is not put back: after a copy the file manager's copy stays, after a paste it is empty.
-- **A Hyprland slave** pastes through `wl-copy`, which serves only the file list, so the file manager copies the files rather than moving them, and the staged copy is left for the next day's sweep.
+- **Where the clipboard is wl-clipboard** (a Hyprland or Sway master or slave), the paste goes through `wl-copy`, which serves only the file list, so the file manager copies the files rather than moving them, and the staged copy is left for the sweep.
 - **Hydra running as root** stages files only root can read, so a session user's file manager cannot paste them. Run it as the desktop's user.
-- File names in a script the panel's sans-serif font has no glyphs for (Chinese, Japanese, Korean on a system without such a font) show as boxes in the progress panel; the files themselves arrive with their names.
+- The progress panel draws names in the system's one sans-serif font, with no fallback to another, so Chinese, Japanese and Korean names usually show as boxes there unless that font has their glyphs (as under a CJK locale); the files themselves arrive with their names.
+- The X11 progress panel never takes the keyboard, so Escape cancels only on Wayland's; its Cancel button works on both.
 
 `"clipboardSync": "Off"` on the master, the source or the target turns file transfer off along with the clipboard (see [Turning clipboard and file sharing off](#turning-clipboard-and-file-sharing-off)).
 

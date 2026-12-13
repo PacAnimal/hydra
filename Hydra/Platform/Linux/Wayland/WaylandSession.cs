@@ -27,8 +27,7 @@ internal sealed class WaylandSession : IWaylandSession
     private readonly CancellationToken _stop;
     private readonly SharedStart<Live> _starting;
     private Live? _current;
-    // whether this run already dropped a restore token that came back without the clipboard; starts never overlap
-    private bool _clipboardRetried;
+    private readonly ClipboardRestoreRetry _clipboardRetry = new();
     private bool _disposed;
 
     public WaylandSession(IHydraProfile profile, HydraRuntimeInfo runtime, ILogger<WaylandSession> log)
@@ -298,15 +297,14 @@ internal sealed class WaylandSession : IWaylandSession
     private async Task<RemoteDesktopPortal> StartRemote(PortalBus bus, string? token, CancellationToken cancel, bool keyboardOnly = false)
     {
         var remote = await RemoteDesktopPortal.Start(bus, token, wantClipboard: true, _log, cancel, keyboardOnly);
-        if (!RetryForClipboard(token, remote.ClipboardSupported, remote.ClipboardEnabled, "remote desktop")) return remote;
+        if (!RetryForClipboard(token, remote.ClipboardSupported, remote.ClipboardEnabled, keyboardOnly ? "home keyboard" : "remote desktop")) return remote;
         await remote.DisposeAsync();
         return await RemoteDesktopPortal.Start(bus, null, wantClipboard: true, _log, cancel, keyboardOnly);
     }
 
     private bool RetryForClipboard(string? token, bool supported, bool enabled, string what)
     {
-        if (!ClipboardRestoreRetry.ShouldRetry(token != null, askedClipboard: true, supported, enabled, _clipboardRetried)) return false;
-        _clipboardRetried = true;
+        if (!_clipboardRetry.Take(what, token != null, supported, enabled)) return false;
         if (_log.IsEnabled(LogLevel.Information))
             _log.LogInformation("The restored {What} session came without the clipboard; starting a fresh one without the restore token", what);
         return true;

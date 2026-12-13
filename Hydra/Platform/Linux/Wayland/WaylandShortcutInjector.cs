@@ -25,6 +25,8 @@ internal sealed class WaylandShortcutInjector(IWaylandSession session, Func<bool
         try
         {
             keyboard = await session.OpenKeyboard(cancel);
+            // the open may complete on the portal bus's read loop, which what follows (a dispose, the run's clipboard) would block
+            await Task.Yield();
         }
         catch (PortalDeniedException e)
         {
@@ -40,7 +42,11 @@ internal sealed class WaylandShortcutInjector(IWaylandSession session, Func<bool
             return new RefusedKeys(ShortcutPress.Unavailable);
         }
         var clipboard = keyboard.Clipboard is { } portal
-            ? new PortalClipboardSync(_ => Task.FromResult<IPortalClipboard?>(portal), () => new NullClipboardSync(), time, log)
+            ? new PortalClipboardSync(async _ =>
+            {
+                await Task.CompletedTask;
+                return (IPortalClipboard?)portal;
+            }, () => new NullClipboardSync(), time, log)
             : null;
         return new Keys(keyboard, clipboard, time);
     }
