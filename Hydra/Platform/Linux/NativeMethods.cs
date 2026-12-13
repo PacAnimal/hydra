@@ -30,6 +30,23 @@ internal static partial class NativeMethods
     internal const nint AnyPropertyType = 0;
     internal const nint KeyPressMask = 1 << 0;
     internal const nint KeyReleaseMask = 1 << 1;
+    internal const nint ExposureMask = 1 << 15;
+    internal const nint StructureNotifyMask = 1 << 17;
+    internal const int Expose = 12;
+    internal const int ButtonPress = 4;
+    internal const ulong XK_Escape = 0xff1b;
+    internal const nint XA_WM_NORMAL_HINTS = 40;
+    internal const nint XA_WM_SIZE_HINTS = 41;
+    internal const nint XA_WM_CLASS = 67;
+    // XSizeHints, as WM_NORMAL_HINTS holds it: its longs, and the flags for a position and a fixed size
+    internal const int XSizeHintsLength = 18;
+    internal const nint USPosition = 1 << 0;
+    internal const nint PMinSize = 1 << 4;
+    internal const nint PMaxSize = 1 << 5;
+    // XWMHints, as WM_HINTS holds it: its longs, and the flag saying its input field is set
+    internal const nint XA_WM_HINTS = 35;
+    internal const int XWMHintsLength = 9;
+    internal const nint InputHint = 1 << 0;
     internal const nint PropertyChangeMask = 1 << 22; // 0x400000
 
     // -- built-in atoms (no XInternAtom needed) --
@@ -263,6 +280,10 @@ internal static partial class NativeMethods
     [LibraryImport(X11)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     internal static partial int XUnmapWindow(nint display, nint window);
+
+    [LibraryImport(X11)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial int XMoveWindow(nint display, nint window, int x, int y);
 
     [LibraryImport(X11)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
@@ -769,6 +790,11 @@ internal struct PollFd
 internal struct XEvent
 {
     [FieldOffset(0)] internal int Type;
+
+    // XButtonEvent fields: the pointer within the window; the button is at XKeyKeycode's offset
+    [FieldOffset(64)] internal int XButtonX;
+    [FieldOffset(68)] internal int XButtonY;
+    [FieldOffset(84)] internal uint XButtonButton;
 
     // XKeyEvent fields (for standard KeyPress/KeyRelease events)
     [FieldOffset(80)] internal uint XKeyState;     // modifier mask

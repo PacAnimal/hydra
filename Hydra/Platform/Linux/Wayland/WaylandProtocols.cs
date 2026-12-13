@@ -13,8 +13,8 @@ internal sealed record WaylandInterfaceSpec(
     IReadOnlyList<WaylandMessageSpec> Requests,
     IReadOnlyList<WaylandMessageSpec> Events);
 
-// the wl_interface tables wayland-scanner would generate for the wlroots virtual input protocols, xdg-output and the
-// wlroots layer shell, laid out by hand in unmanaged memory, beside libwayland's own core tables (CoreInterfaces).
+// the wl_interface tables wayland-scanner would generate for the wlroots virtual input protocols, xdg-output, the
+// wlroots layer shell, xdg-shell and xdg-decoration, laid out by hand in unmanaged memory, beside libwayland's own core tables (CoreInterfaces).
 // Shared is built once and never freed: libwayland keeps pointers into it for every proxy of these interfaces.
 internal sealed unsafe class WaylandProtocols
 {
@@ -26,9 +26,15 @@ internal sealed unsafe class WaylandProtocols
     internal const string XdgOutput = "zxdg_output_v1";
     internal const string LayerShell = "zwlr_layer_shell_v1";
     internal const string LayerSurface = "zwlr_layer_surface_v1";
+    internal const string WmBase = "xdg_wm_base";
+    internal const string XdgSurface = "xdg_surface";
+    internal const string XdgToplevel = "xdg_toplevel";
+    internal const string DecorationManager = "zxdg_decoration_manager_v1";
+    internal const string ToplevelDecoration = "zxdg_toplevel_decoration_v1";
     internal const string Registry = "wl_registry";
     internal const string Seat = "wl_seat";
     internal const string Keyboard = "wl_keyboard";
+    internal const string Pointer = "wl_pointer";
     internal const string Output = "wl_output";
     internal const string Compositor = "wl_compositor";
     internal const string Surface = "wl_surface";
@@ -39,7 +45,7 @@ internal sealed unsafe class WaylandProtocols
     internal const string Callback = "wl_callback";
 
     // the core interfaces libwayland-client exports as <name>_interface, resolved whether or not a table of ours names one
-    internal static IReadOnlyList<string> CoreInterfaces { get; } = [Registry, Seat, Keyboard, Output, Compositor, Surface, Region, Shm, ShmPool, Buffer, Callback];
+    internal static IReadOnlyList<string> CoreInterfaces { get; } = [Registry, Seat, Keyboard, Pointer, Output, Compositor, Surface, Region, Shm, ShmPool, Buffer, Callback];
 
     // -- request opcodes, in XML order --
 
@@ -91,6 +97,34 @@ internal sealed unsafe class WaylandProtocols
 
     internal const uint RegionDestroy = 0;
 
+    // -- xdg-shell and xdg-decoration requests, at version 1 --
+
+    internal const uint WmBaseDestroy = 0;
+    internal const uint WmBaseGetXdgSurface = 2;
+    internal const uint WmBasePong = 3;
+    internal const uint XdgSurfaceDestroy = 0;
+    internal const uint XdgSurfaceGetToplevel = 1;
+    internal const uint XdgSurfaceAckConfigure = 4;
+    internal const uint ToplevelDestroy = 0;
+    internal const uint ToplevelSetTitle = 2;
+    internal const uint ToplevelSetAppId = 3;
+    internal const uint ToplevelMove = 5;
+    internal const uint ToplevelSetMaxSize = 7;
+    internal const uint ToplevelSetMinSize = 8;
+    internal const uint DecorationManagerDestroy = 0;
+    internal const uint DecorationManagerGetToplevelDecoration = 1;
+    internal const uint ToplevelDecorationDestroy = 0;
+    internal const uint ToplevelDecorationSetMode = 1;
+    internal const uint DecorationServerSide = 2;
+
+    // -- wl_seat, wl_pointer and wl_keyboard --
+
+    internal const uint WlSeatGetPointer = 0;
+    internal const uint WlSeatGetKeyboard = 1;
+    internal const uint WlSeatRelease = 3;
+    internal const uint WlPointerRelease = 1;
+    internal const uint WlKeyboardRelease = 0;
+
     internal const uint ShmCreatePool = 0;
 
     internal const uint ShmPoolCreateBuffer = 0;
@@ -113,6 +147,24 @@ internal sealed unsafe class WaylandProtocols
     internal const uint LayerSurfaceConfigure = 0;
     internal const uint LayerSurfaceClosed = 1;
     internal const uint SurfaceEnter = 0;
+
+    // -- xdg-shell, xdg-decoration and input event opcodes --
+
+    internal const uint WmBasePing = 0;
+    internal const uint XdgSurfaceConfigure = 0;
+    internal const uint ToplevelClose = 1;
+    internal const uint ToplevelDecorationConfigure = 0;
+    internal const uint WlSeatCapabilities = 0;
+    internal const uint WlSeatCapabilityPointer = 1 << 0;
+    internal const uint WlSeatCapabilityKeyboard = 1 << 1;
+    internal const uint WlPointerEnter = 0;
+    internal const uint WlPointerLeave = 1;
+    internal const uint WlPointerMotion = 2;
+    internal const uint WlPointerButton = 3;
+    internal const uint WlKeyboardKeymap = 0;
+    internal const uint WlKeyboardEnter = 1;
+    internal const uint WlKeyboardLeave = 2;
+    internal const uint WlKeyboardKey = 3;
     internal const uint BufferRelease = 0;
 
     // -- wl_output event opcodes --
@@ -199,6 +251,63 @@ internal sealed unsafe class WaylandProtocols
         [
             new("configure", "uuu", [null, null, null]),
             new("closed", "", []),
+        ]),
+        // positioners and popups are left untyped: Hydra never makes one
+        new(WmBase, 1,
+        [
+            new("destroy", "", []),
+            new("create_positioner", "n", [null]),
+            new("get_xdg_surface", "no", [XdgSurface, Surface]),
+            new("pong", "u", [null]),
+        ],
+        [
+            new("ping", "u", [null]),
+        ]),
+        new(XdgSurface, 1,
+        [
+            new("destroy", "", []),
+            new("get_toplevel", "n", [XdgToplevel]),
+            new("get_popup", "n?oo", [null, XdgSurface, null]),
+            new("set_window_geometry", "iiii", [null, null, null, null]),
+            new("ack_configure", "u", [null]),
+        ],
+        [
+            new("configure", "u", [null]),
+        ]),
+        new(XdgToplevel, 1,
+        [
+            new("destroy", "", []),
+            new("set_parent", "?o", [XdgToplevel]),
+            new("set_title", "s", [null]),
+            new("set_app_id", "s", [null]),
+            new("show_window_menu", "ouii", [Seat, null, null, null]),
+            new("move", "ou", [Seat, null]),
+            new("resize", "ouu", [Seat, null, null]),
+            new("set_max_size", "ii", [null, null]),
+            new("set_min_size", "ii", [null, null]),
+            new("set_maximized", "", []),
+            new("unset_maximized", "", []),
+            new("set_fullscreen", "?o", [Output]),
+            new("unset_fullscreen", "", []),
+            new("set_minimized", "", []),
+        ],
+        [
+            new("configure", "iia", [null, null, null]),
+            new("close", "", []),
+        ]),
+        new(DecorationManager, 1,
+        [
+            new("destroy", "", []),
+            new("get_toplevel_decoration", "no", [ToplevelDecoration, XdgToplevel]),
+        ], []),
+        new(ToplevelDecoration, 1,
+        [
+            new("destroy", "", []),
+            new("set_mode", "u", [null]),
+            new("unset_mode", "", []),
+        ],
+        [
+            new("configure", "u", [null]),
         ]),
     ];
 

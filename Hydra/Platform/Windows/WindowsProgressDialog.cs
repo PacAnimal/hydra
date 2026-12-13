@@ -60,8 +60,8 @@ public sealed class WindowsProgressDialog : IFileTransferDialog, IDisposable
         {
             var dlg = new IProgressDialog();
             dlg.StartProgressDialog(nint.Zero, null, ProgdlgAutotime | ProgdlgNominimize, nint.Zero);
-            dlg.SetTitle("Hydra File Transfer");
-            dlg.SetLine(1, BuildFileNames(info.FileNames), false, nint.Zero);
+            dlg.SetTitle(TransferFormat.WindowTitle);
+            dlg.SetLine(1, TransferFormat.Names(info.FileNames), false, nint.Zero);
             dlg.SetLine(2, "", false, nint.Zero);
             dlg.SetProgress64(0, (ulong)info.TotalBytes);
             dlg.Timer(PdtimerReset, nint.Zero);
@@ -101,17 +101,8 @@ public sealed class WindowsProgressDialog : IFileTransferDialog, IDisposable
             if (_dlg == null) return;
             try
             {
-                var speed = bytesPerSecond > 0 ? $"  ·  {FormatSpeed(bytesPerSecond)}" : "";
-                if (total > 0)
-                {
-                    _dlg.SetProgress64((ulong)bytesTransferred, (ulong)total);
-                    _dlg.SetLine(2, $"{FormatBytes(bytesTransferred)} / {FormatBytes(total)}{speed}", false, nint.Zero);
-                }
-                else
-                {
-                    // total unknown (receiving without prior FileTransferStart) — show bytes/speed only
-                    _dlg.SetLine(2, $"{FormatBytes(bytesTransferred)}{speed}", false, nint.Zero);
-                }
+                if (total > 0) _dlg.SetProgress64((ulong)bytesTransferred, (ulong)total);
+                _dlg.SetLine(2, TransferFormat.Status(bytesTransferred, total, bytesPerSecond), false, nint.Zero);
             }
             catch (Exception ex) when (ex is COMException or InvalidComObjectException)
             {
@@ -128,7 +119,7 @@ public sealed class WindowsProgressDialog : IFileTransferDialog, IDisposable
             try
             {
                 _dlg.SetProgress64((ulong)_totalBytes, (ulong)_totalBytes);
-                _dlg.SetLine(2, "Transfer complete", false, nint.Zero);
+                _dlg.SetLine(2, TransferFormat.Complete, false, nint.Zero);
             }
             catch { /* dialog may have closed */ }
         });
@@ -190,29 +181,6 @@ public sealed class WindowsProgressDialog : IFileTransferDialog, IDisposable
             }
             catch (Exception ex) { _log.LogDebug(ex, "Cancel poll loop exited unexpectedly"); }
         }, CancellationToken.None);
-    }
-
-    private static string FormatBytes(long bytes) => bytes switch
-    {
-        >= 1_000_000_000 => $"{bytes / 1_000_000_000.0:0.#} GB",
-        >= 1_000_000 => $"{bytes / 1_000_000.0:0.#} MB",
-        >= 1_000 => $"{bytes / 1_000.0:0.#} KB",
-        _ => $"{bytes} B",
-    };
-
-    private static string FormatSpeed(double bps) => bps switch
-    {
-        >= 1_000_000_000 => $"{bps / 1_000_000_000.0:0.#} GB/s",
-        >= 1_000_000 => $"{bps / 1_000_000.0:0.#} MB/s",
-        >= 1_000 => $"{bps / 1_000.0:0.#} KB/s",
-        _ => $"{bps:0.#} B/s",
-    };
-
-    private static string BuildFileNames(string[] names)
-    {
-        var text = string.Join(", ", names.Take(3));
-        if (names.Length > 3) text += $" +{names.Length - 3} more";
-        return text;
     }
 }
 

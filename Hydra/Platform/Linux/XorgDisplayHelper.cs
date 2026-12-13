@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Runtime.InteropServices;
 using Hydra.Mouse;
 using Hydra.Screen;
@@ -22,6 +23,18 @@ internal static class XorgDisplayHelper
 
     // any button past the known ones reads as the last extra
     internal static MouseButton ButtonOf(uint x11Button) => ButtonsByX11.GetValueOrDefault(x11Button, MouseButton.Extra2);
+
+    // Xft.dpi, as the desktop had it when this connection first read its resources, over 96; 1 when unset or
+    // unreadable. Xlib keeps that first read, so a later change to Xft.dpi takes a Hydra restart
+    internal static double DpiScale(nint display)
+    {
+        var value = NativeMethods.XGetDefault(display, "Xft", "dpi");
+        return value != nint.Zero
+               && double.TryParse(Marshal.PtrToStringUTF8(value), NumberStyles.Float, CultureInfo.InvariantCulture, out var dpi)
+               && dpi > 0
+            ? dpi / 96
+            : 1;
+    }
 
     internal static ScreenPoint? CursorPosition(nint display, nint rootWindow)
     {

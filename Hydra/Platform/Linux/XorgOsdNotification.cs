@@ -1,5 +1,3 @@
-using System.Globalization;
-using System.Runtime.InteropServices;
 using Hydra.Screen;
 using Microsoft.Extensions.Logging;
 
@@ -32,7 +30,7 @@ internal sealed class XorgOsdNotification : OsdPresenter
     // no compositor: the screen under the window, the window's visual, and the picture it shows
     private nint _under, _visual;
     private ScreenPoint _at;
-    private OsdImage? _image;
+    private CairoImage? _image;
     private bool _composited;
     private nint _windowType, _notificationType, _opacity;
 
@@ -60,7 +58,7 @@ internal sealed class XorgOsdNotification : OsdPresenter
     {
         _display = XlibRuntime.TryOpenDisplay();
         if (_display == nint.Zero) return "the X11 display could not be opened";
-        if (OsdImage.Missing() is { } missing) return missing;
+        if (CairoImage.Missing() is { } missing) return missing;
         if (!NativeMethods.XFixesQueryExtension(_display, out _, out _)) return "it needs the X server's XFIXES extension";
         if (!NativeMethods.XQueryExtension(_display, "SHAPE", out _, out _, out _)) return "it needs the X server's SHAPE extension";
         _windowType = NativeMethods.XInternAtom(_display, "_NET_WM_WINDOW_TYPE", false);
@@ -105,7 +103,7 @@ internal sealed class XorgOsdNotification : OsdPresenter
         var screenNumber = NativeMethods.XDefaultScreen(_display);
         var root = NativeMethods.XDefaultRootWindow(_display);
         // pixels at 96 dpi, scaled by Xft.dpi
-        using var image = OsdImage.Render(text, OsdStyle.EmSize * DpiScale());
+        using var image = CairoImage.Osd(text, OsdStyle.EmSize * XorgDisplayHelper.DpiScale(_display));
         // a notice that cannot show still takes down the one it replaces
         if (image == null) { DestroyWindow(); return false; }
 
@@ -200,18 +198,6 @@ internal sealed class XorgOsdNotification : OsdPresenter
     {
         var selection = NativeMethods.XInternAtom(_display, $"_NET_WM_CM_S{screenNumber}", false);
         return NativeMethods.XGetSelectionOwner(_display, selection) != nint.Zero;
-    }
-
-    // Xft.dpi, as the desktop had it when this connection first read its resources, over 96; 1 when unset or
-    // unreadable. Xlib keeps that first read, so a later change to Xft.dpi takes a Hydra restart
-    private double DpiScale()
-    {
-        var value = NativeMethods.XGetDefault(_display, "Xft", "dpi");
-        return value != nint.Zero
-               && double.TryParse(Marshal.PtrToStringUTF8(value), NumberStyles.Float, CultureInfo.InvariantCulture, out var dpi)
-               && dpi > 0
-            ? dpi / 96
-            : 1;
     }
 
     // a notification, so compositors and their rules treat it as one

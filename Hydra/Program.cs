@@ -452,11 +452,16 @@ if (config != null)
     }
     else
     {
-        services.AddSingleton<IFileTransferDialog, NullFileTransferDialog>();
         if (OperatingSystem.IsLinux())
+        {
+            services.AddSingleton(sp => LinuxTransferDialog.Create(sp.GetRequiredService<ILoggerFactory>(), wayland, hasXDisplay));
             services.AddSingleton(sp => LinuxOsd.Create(sp, wayland, hasXDisplay, profile.Mode));
+        }
         else
+        {
+            services.AddSingleton<IFileTransferDialog, NullFileTransferDialog>();
             services.AddSingleton<IOsdNotification, NullOsdNotification>();
+        }
         services.AddSingleton<IDropTargetResolver, NullDropTargetResolver>();
     }
     services.AddSingleton<FileTransferService>();

@@ -3,9 +3,9 @@ using static Hydra.Platform.Linux.CairoNativeMethods;
 
 namespace Hydra.Platform.Linux;
 
-// the OSD's text drawn by cairo on a transparent ARGB32 image, in OsdStyle's passes: a graduated dark glow, a
-// near-white fill and a hard outline. shared by the X11 and Wayland OSDs
-internal sealed class OsdImage : IDisposable
+// a picture cairo drew on an ARGB32 image, put on an X drawable or into a Wayland shm buffer: the OSD's text (Osd) and
+// the transfer panel (Draw). shared by the X11 and Wayland windows of both
+internal sealed class CairoImage : IDisposable
 {
     private nint _surface;
 
@@ -13,19 +13,19 @@ internal sealed class OsdImage : IDisposable
     internal int Height { get; }
     internal int Stride => cairo_image_surface_get_stride(_surface);
 
-    private OsdImage(nint surface, int width, int height)
+    private CairoImage(nint surface, int width, int height)
     {
         _surface = surface;
         Width = width;
         Height = height;
     }
 
-    // what the OSD lacks to draw: cairo; null when it has it
+    // what drawing lacks: cairo; null when it has it
     internal static string? Missing()
     {
         try
         {
-            using var probe = Render("x", OsdStyle.EmSize);
+            using var probe = Osd("x", OsdStyle.EmSize);
             return null;
         }
         catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
@@ -34,8 +34,32 @@ internal sealed class OsdImage : IDisposable
         }
     }
 
-    // null for text with no ink
-    internal static OsdImage? Render(string text, double emSize)
+    // a picture of width by height pixels, drawn on transparency by draw (given the cairo context)
+    internal static CairoImage Draw(int width, int height, Action<nint> draw)
+    {
+        var surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, width, height);
+        var cr = cairo_create(surface);
+        try
+        {
+            if (cairo_status(cr) != CAIRO_STATUS_SUCCESS) throw new InvalidOperationException("cairo could not draw");
+            draw(cr);
+        }
+        catch
+        {
+            cairo_surface_destroy(surface);
+            throw;
+        }
+        finally
+        {
+            cairo_destroy(cr);
+        }
+        cairo_surface_flush(surface);
+        return new CairoImage(surface, width, height);
+    }
+
+    // the OSD's text in OsdStyle's passes: a graduated dark glow, a near-white fill and a hard outline; null for text
+    // with no ink
+    internal static CairoImage? Osd(string text, double emSize)
     {
         var padding = OsdStyle.PaddingFor(emSize);
 
@@ -44,11 +68,8 @@ internal sealed class OsdImage : IDisposable
         var width = (int)Math.Ceiling(x2 - x1) + padding * 2;
         var height = (int)Math.Ceiling(y2 - y1) + padding * 2;
 
-        var surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, width, height);
-        var cr = cairo_create(surface);
-        try
+        return Draw(width, height, cr =>
         {
-            if (cairo_status(cr) != CAIRO_STATUS_SUCCESS) throw new InvalidOperationException("cairo could not draw the OSD");
             Path(cr, text, emSize, padding - x1, padding - y1);
             cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
             foreach (var (widthFactor, alpha) in OsdStyle.GlowPasses)
@@ -63,18 +84,7 @@ internal sealed class OsdImage : IDisposable
             cairo_set_source_rgba(cr, 0, 0, 0, OsdStyle.OutlineAlpha / 255.0);
             cairo_set_line_width(cr, 1);
             cairo_stroke(cr);
-        }
-        catch
-        {
-            cairo_surface_destroy(surface);
-            throw;
-        }
-        finally
-        {
-            cairo_destroy(cr);
-        }
-        cairo_surface_flush(surface);
-        return new OsdImage(surface, width, height);
+        });
     }
 
     // the image's bytes, row after row of Stride bytes
@@ -106,7 +116,7 @@ internal sealed class OsdImage : IDisposable
         Paint(cairo_image_surface_create_for_data(pixels, CAIRO_FORMAT_ARGB32, Width, Height, stride), nint.Zero, alpha);
 
     // a second owner of the same image, disposed apart from this one
-    internal OsdImage Keep() => new(cairo_surface_reference(_surface), Width, Height);
+    internal CairoImage Keep() => new(cairo_surface_reference(_surface), Width, Height);
 
     public void Dispose()
     {

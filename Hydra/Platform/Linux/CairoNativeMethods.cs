@@ -12,6 +12,7 @@ internal static partial class CairoNativeMethods
     internal const int CAIRO_STATUS_SUCCESS = 0;
     internal const int CAIRO_FORMAT_ARGB32 = 0;
     internal const int CAIRO_FONT_SLANT_NORMAL = 0;
+    internal const int CAIRO_FONT_WEIGHT_NORMAL = 0;
     internal const int CAIRO_FONT_WEIGHT_BOLD = 1;
     internal const int CAIRO_LINE_JOIN_ROUND = 1;
     internal const int CAIRO_OPERATOR_SOURCE = 1;
@@ -120,4 +121,47 @@ internal static partial class CairoNativeMethods
     [LibraryImport(Cairo)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     internal static partial void cairo_paint_with_alpha(nint cr, double alpha);
+
+    [LibraryImport(Cairo)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial void cairo_scale(nint cr, double sx, double sy);
+
+    [LibraryImport(Cairo)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial void cairo_rectangle(nint cr, double x, double y, double width, double height);
+
+    [LibraryImport(Cairo)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial void cairo_arc(nint cr, double xc, double yc, double radius, double angle1, double angle2);
+
+    [LibraryImport(Cairo)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial void cairo_new_sub_path(nint cr);
+
+    [LibraryImport(Cairo)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial void cairo_close_path(nint cr);
+
+    [LibraryImport(Cairo)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial void cairo_fill(nint cr);
+
+    [LibraryImport(Cairo, StringMarshalling = StringMarshalling.Utf8)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial void cairo_show_text(nint cr, string utf8);
+
+    [LibraryImport(Cairo, StringMarshalling = StringMarshalling.Utf8)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial void cairo_text_extents(nint cr, string utf8, out CairoTextExtents extents);
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct CairoTextExtents
+{
+    internal double x_bearing;
+    internal double y_bearing;
+    internal double width;
+    internal double height;
+    internal double x_advance;
+    internal double y_advance;
 }

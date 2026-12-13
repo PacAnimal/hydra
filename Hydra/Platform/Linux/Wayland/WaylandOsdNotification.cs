@@ -6,7 +6,7 @@ using static Hydra.Platform.Linux.Wayland.WaylandProtocols;
 namespace Hydra.Platform.Linux.Wayland;
 
 // the OSD on a Wayland compositor with the wlroots layer shell (KDE, Hyprland, Sway), the same picture as X11's
-// (OsdImage, to OsdStyle): a layer surface on the overlay layer, anchored to the bottom of its output and centred,
+// (CairoImage, to OsdStyle): a layer surface on the overlay layer, anchored to the bottom of its output and centred,
 // OsdStyle's 10% of the output's height above its bottom, with an empty input region so the pointer clicks through
 // and no keyboard focus. it fades by drawing the picture again at a lower alpha into a free shm buffer each tick.
 // the output is the one holding Hydra's own cursor where it drives one (a slave); with none, the compositor's choice
@@ -69,7 +69,7 @@ internal sealed class WaylandOsdNotification : OsdPresenter
         catch (Exception ex) when (ex is InvalidOperationException or DllNotFoundException) { return $"the Wayland display could not be reached ({ex.Message})"; }
         _client = client;
         if (!Supported(client)) return "the compositor has no layer shell";
-        if (OsdImage.Missing() is { } missing) return missing;
+        if (CairoImage.Missing() is { } missing) return missing;
         _compositor = client.Bind(client.Find(Compositor)!, Compositor, CompositorVersion);
         _shm = client.Bind(client.Find(Shm)!, Shm, ShmVersion);
         _layerShell = client.Bind(client.Find(LayerShell)!, LayerShell, LayerShellVersion);
@@ -100,7 +100,7 @@ internal sealed class WaylandOsdNotification : OsdPresenter
         // the compositor's choice until it says which: the first output's height stands in for the margin meanwhile
         var height = output?.Screen.Height ?? (all.Count > 0 ? all[0].Screen.Height : 0);
 
-        var image = OsdImage.Render(text, OsdStyle.EmSize * scale);
+        var image = CairoImage.Osd(text, OsdStyle.EmSize * scale);
         if (image == null) return false;
         var notice = new Notice(client, image, scale);
         _notice = notice;
@@ -206,14 +206,14 @@ internal sealed class WaylandOsdNotification : OsdPresenter
         private const long NoSerial = -1;
 
         private readonly Lock _lock = new();
-        private readonly OsdImage _image;
+        private readonly CairoImage _image;
         private bool _disposed;
         private volatile bool _closed;
         // the newest configure's serial, set on the dispatch thread; the newest acked, under the lock
         private long _configured = NoSerial;
         private long _acked = NoSerial;
 
-        internal Notice(WaylandClient client, OsdImage image, int scale)
+        internal Notice(WaylandClient client, CairoImage image, int scale)
         {
             Client = client;
             _image = image;
