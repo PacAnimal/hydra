@@ -8,11 +8,12 @@ namespace Hydra.Platform.Linux;
 // compositor's data-control protocol and so needs no focused window.
 //
 // Each write is a wl-copy kept in the foreground: it serves the clipboard until another client copies, then exits, so
-// while it runs the clipboard is still Hydra's write (and ReadAll answers nothing, as X11 does for its own selection).
-// wl-copy offers one MIME type per process, so a write keeps the text when there is any, else the image; the formats
-// left out are reported as refused. No change counter: wl-paste --watch could follow the owners, but hashes decide
-// where a platform keeps none.
-internal sealed class WaylandClipboardSync : IClipboardSync, IDisposable
+// while it runs the clipboard is still Hydra's write (and ReadAll answers nothing, as X11 does for its own selection,
+// but files for a file write). wl-copy offers one MIME type per process, so a write keeps the text when there is any,
+// else the image; the formats left out are reported as refused. A file write offers text/uri-list, which GTK and Qt
+// file managers both paste, so a cut pastes as a copy; wl-copy offers it as plain text too, so a text field pastes its
+// URIs. No change counter: wl-paste --watch could follow the owners, but hashes decide where a platform keeps none.
+internal sealed class WaylandClipboardSync : IClipboardSync, IFileClipboard, IDisposable
 {
     private const int ReadTimeoutMs = 2000;
     // how long a write waits for wl-copy to take the clipboard before answering
@@ -21,6 +22,7 @@ internal sealed class WaylandClipboardSync : IClipboardSync, IDisposable
     private readonly ILogger _log;
     private readonly Lock _lock = new();
     private Process? _clipboardOwner;
+    private bool _ownerServesFiles;
     private Process? _primaryOwner;
 
     // under another's logger, as PortalClipboardSync's fallback
@@ -34,14 +36,43 @@ internal sealed class WaylandClipboardSync : IClipboardSync, IDisposable
 
     public ClipboardRead ReadAll()
     {
-        if (OwnsClipboard()) return ClipboardRead.Empty;
-
-        var listed = Run(["--list-types"]);
-        if (listed == null) return ClipboardRead.Empty;   // nothing copied
-        var types = Encoding.UTF8.GetString(listed).Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToHashSet();
-
-        return WaylandMime.ReadOffered(types, (type, _) => Run(type == WaylandMime.Png ? ["-t", type] : ["-n", "-t", type]), _log);
+        lock (_lock)
+            if (Owns())
+                return _ownerServesFiles ? ClipboardRead.Files : ClipboardRead.Empty;
+        return OfferedTypes() is { } types ? WaylandMime.ReadOffered(types, (type, _) => ReadType(type), _log) : ClipboardRead.Empty;
     }
+
+    // another client's file copy; null while Hydra's wl-copy serves the clipboard
+    public CopiedFiles? ReadFiles()
+    {
+        lock (_lock)
+            if (Owns())
+                return null;
+        return ReadOthersFiles();
+    }
+
+    public bool WriteFiles(IReadOnlyList<string> paths, bool cut) =>
+        Own(["-t", FileClipboard.UriList], FileClipboard.UriListBytes(paths), files: true);
+
+    // the file types alone, and the text only when there are none, never an image
+    public bool HasFileClipboard() => FileClipboard.Holds(() =>
+    {
+        lock (_lock)
+            if (Owns())
+                return _ownerServesFiles;
+        return ReadOthersFiles() != null;
+    });
+
+    private static CopiedFiles? ReadOthersFiles() =>
+        OfferedTypes() is { } types ? FileClipboard.Read(WaylandMime.Files(types, (type, _) => ReadType(type))) : null;
+
+    // the types the clipboard offers, null when nothing is copied
+    private static HashSet<string>? OfferedTypes() =>
+        Run(["--list-types"]) is { } listed
+            ? [.. Encoding.UTF8.GetString(listed).Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)]
+            : null;
+
+    private static byte[]? ReadType(string type) => Run(type == WaylandMime.Png ? ["-t", type] : ["-n", "-t", type]);
 
     // never echo-suppressed: the selection travels as it stands, even when Hydra set it
     public string? GetPrimaryText()
@@ -70,7 +101,10 @@ internal sealed class WaylandClipboardSync : IClipboardSync, IDisposable
         return true;
     }
 
-    public bool CanUseEchoFallback() => OwnsClipboard();
+    public bool CanUseEchoFallback()
+    {
+        lock (_lock) return Owns();
+    }
 
     public ClipboardSnapshot? SetClipboard(ClipboardSnapshot contents)
     {
@@ -112,21 +146,26 @@ internal sealed class WaylandClipboardSync : IClipboardSync, IDisposable
         }
 
         // a failed copy leaves the old owner serving: the clipboard was not replaced, so it must not be emptied either
-        if (Copy(args, data) is not { } process) return null;
-        lock (_lock)
-        {
-            Stop(_clipboardOwner);
-            _clipboardOwner = process;
-        }
+        if (!Own(args, data, files: false)) return null;
 
         if (contents.PrimaryText is { } primaryText) SetPrimaryText(primaryText);
         return written;
     }
 
-    private bool OwnsClipboard()
+    // under _lock
+    private bool Owns() => _clipboardOwner is { HasExited: false };
+
+    // the clipboard served by a new wl-copy, which replaces Hydra's last; false when it could not take it
+    private bool Own(IEnumerable<string> args, byte[] data, bool files)
     {
+        if (Copy(args, data) is not { } process) return false;
         lock (_lock)
-            return _clipboardOwner is { HasExited: false };
+        {
+            Stop(_clipboardOwner);
+            _clipboardOwner = process;
+            _ownerServesFiles = files;
+        }
+        return true;
     }
 
     // a foreground wl-copy fed the data on stdin; it keeps serving until another client copies. null when it failed

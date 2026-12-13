@@ -23,6 +23,7 @@ public sealed class SimulatedClipboard : IClipboardSync
     private readonly ClipboardStreamReceiver _fromSlave;
     private long _version;
     private bool _owned;
+    private bool _files;
     private string? _x11Primary;
     private long _streamIds;
 
@@ -67,6 +68,16 @@ public sealed class SimulatedClipboard : IClipboardSync
 
     // an image copy, with the text representation some apps put beside it
     public void CopyImage(byte[] png, string? alongside = null) => Take(alongside, png);
+
+    // a file manager's copy, with the paths as the text it puts beside them
+    public void CopyFiles(string paths)
+    {
+        Take(paths, null);
+        _files = true;
+    }
+
+    // whether the clipboard still holds a file copy
+    public bool HoldsFiles => _files;
 
     public void Select(string text)
     {
@@ -124,7 +135,9 @@ public sealed class SimulatedClipboard : IClipboardSync
 
     private ulong? PendingFromMaster(string host) => _fromMaster.PendingFrom(host);
 
-    public ClipboardRead ReadAll() => new(_owned ? null : _text, _owned ? null : ImagePng, null, null, Concealed);
+    public ClipboardRead ReadAll() => _files ? ClipboardRead.Files : new(_owned ? null : _text, _owned ? null : ImagePng, null, null, Concealed);
+
+    public bool HasFileClipboard() => _files;
 
     public bool CanUseEchoFallback() => _owned;
 
@@ -162,6 +175,7 @@ public sealed class SimulatedClipboard : IClipboardSync
         _text = contents.Text;
         ImagePng = contents.ImagePng;
         Concealed = contents.Concealed;
+        _files = false;
         ClipboardWrites++;
         _version++;
         _owned = true;
@@ -175,6 +189,7 @@ public sealed class SimulatedClipboard : IClipboardSync
         _text = text;
         ImagePng = png;
         Concealed = concealed;
+        _files = false;
         _version++;
         _owned = false;
     }

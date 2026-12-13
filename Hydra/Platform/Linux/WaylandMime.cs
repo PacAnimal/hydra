@@ -36,6 +36,9 @@ internal static class WaylandMime
     // Unreadable only when something failed and nothing could be read (unknown, never empty); nothing there is Empty
     internal static ClipboardRead ReadOffered(IReadOnlySet<string> offered, Func<string, int, byte[]?> read, ILogger log)
     {
+        // a file copy reads as files alone, as on macOS and Windows; one whose file types cannot be read is unreadable
+        if (FileClipboard.IsFiles(Files(offered, read))) return ClipboardRead.Files;
+
         var failed = new List<string>();
         ClipboardUnreadableException? failure = null;
 
@@ -65,6 +68,7 @@ internal static class WaylandMime
         var concealed = failed.Contains(PasswordHint) || IsSecret(hint);
 
         var result = Read(text, png, html, rtf, concealed);
+        if (FileClipboard.IsNautilus(result.Text)) return ClipboardRead.Files;
         if (failure == null) return result;
         if (ReferenceEquals(result, ClipboardRead.Empty))
             throw new ClipboardUnreadableException($"none of the clipboard's {string.Join(", ", failed)} could be read", failure);
@@ -75,6 +79,14 @@ internal static class WaylandMime
             log.LogWarning("The clipboard's {MimeTypes} could not be read; read without them", string.Join(", ", lost));
         return result;
     }
+
+    // FileClipboard's reader over an offer: an offered type's bytes, its text as FileClipboard.Text, null for a type not
+    // offered; throws when an offered one cannot be read
+    internal static Func<string, byte[]?> Files(IReadOnlySet<string> offered, Func<string, int, byte[]?> read) => type =>
+    {
+        if (type == FileClipboard.Text) type = Text.FirstOrDefault(offered.Contains) ?? type;
+        return offered.Contains(type) ? read(type, int.MaxValue) : null;
+    };
 
     // A stream read to its end in chunks; null once it runs past maxBytes. beforeRead runs ahead of each read, to wait
     // for data and throw at a deadline.

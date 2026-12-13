@@ -1663,6 +1663,357 @@ public class PortalClipboardSyncTests
         }
     }
 
+    // -- files --
+
+    // what Nautilus offers for a copy of two files
+    private static Dictionary<string, byte[]> NautilusCopy(string verb = "copy") => new()
+    {
+        [FileClipboard.Gnome] = Encoding.UTF8.GetBytes($"{verb}\nfile:///home/u/a.txt\nfile:///home/u/b%20c"),
+        ["text/plain;charset=utf-8"] = "/home/u/a.txt\n/home/u/b c"u8.ToArray(),
+        [FileClipboard.UriList] = "file:///home/u/a.txt\r\nfile:///home/u/b%20c\r\n"u8.ToArray(),
+    };
+
+    // what Dolphin offers for a cut of one file
+    private static Dictionary<string, byte[]> DolphinCut() => new()
+    {
+        [FileClipboard.UriList] = "file:///home/u/a.txt\r\n"u8.ToArray(),
+        [FileClipboard.KdeCut] = "1"u8.ToArray(),
+        ["text/plain;charset=utf-8"] = "/home/u/a.txt"u8.ToArray(),
+    };
+
+    [Test]
+    public void AFileCopy_ReadsAsFiles_NotAsItsText()
+    {
+        _portal.OtherAppCopies(NautilusCopy());
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_sync.ReadAll(), Is.EqualTo(ClipboardRead.Files));
+            Assert.That(_sync.HasFileClipboard(), Is.True);
+            Assert.That(ClipboardUtils.ReadWithFallback(_sync, null, NullLogger.Instance, "test")!.Text, Is.Null, "a file copy's text is never synced");
+        }
+    }
+
+    [Test]
+    public void AFileCopyAlreadyThere_ReadsAsFiles()
+    {
+        _portal.AlreadyCopied(NautilusCopy());
+
+        Assert.That(_sync.ReadAll(), Is.EqualTo(ClipboardRead.Files));
+    }
+
+    [TestCase("copy", false)]
+    [TestCase("cut", true)]
+    public void ANautilusCopy_ReadsItsFiles(string verb, bool cut)
+    {
+        _portal.OtherAppCopies(NautilusCopy(verb));
+
+        var files = _sync.ReadFiles()!;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(files.Paths, Is.EqualTo(["/home/u/a.txt", "/home/u/b c"]));
+            Assert.That(files.Cut, Is.EqualTo(cut));
+        }
+    }
+
+    [Test]
+    public void ADolphinCut_ReadsItsFiles()
+    {
+        _portal.OtherAppCopies(DolphinCut());
+
+        var files = _sync.ReadFiles()!;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(files.Paths, Is.EqualTo(["/home/u/a.txt"]));
+            Assert.That(files.Cut, Is.True);
+        }
+    }
+
+    [Test]
+    public void ABrowsersCopiedLink_IsNoFiles()
+    {
+        _portal.OtherAppCopies(new()
+        {
+            [FileClipboard.UriList] = "https://example.com/\r\n"u8.ToArray(),
+            ["text/plain;charset=utf-8"] = "https://example.com/"u8.ToArray(),
+        });
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_sync.ReadAll().Text, Is.EqualTo("https://example.com/"));
+            Assert.That(_sync.HasFileClipboard(), Is.False);
+            Assert.That(_sync.ReadFiles(), Is.Null);
+        }
+    }
+
+    [Test]
+    public void ReadFiles_OfText_IsNone_AndAsksOnlyForTheOfferedTypes()
+    {
+        _portal.OtherAppCopies(new() { ["text/plain;charset=utf-8"] = "copied"u8.ToArray(), ["image/png"] = Png });
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_sync.ReadFiles(), Is.Null);
+            Assert.That(_portal.ReadTypes, Is.EqualTo(["text/plain;charset=utf-8"]), "the text, for an old Nautilus copy; no image");
+        }
+    }
+
+    [Test]
+    public void ReadFiles_ThatFails_IsUnreadable()
+    {
+        _portal.OtherAppCopies(NautilusCopy());
+        _portal.ReadFails = true;
+
+        Assert.Throws<ClipboardUnreadableException>(() => _sync.ReadFiles());
+    }
+
+    [Test]
+    public void ReadFiles_ThatAnOwnerChangeStraddles_IsUnreadable()
+    {
+        _portal.OtherAppCopies(NautilusCopy());
+        _portal.DuringRead = () =>
+        {
+            _portal.DuringRead = null;
+            _portal.OtherAppCopies(DolphinCut());
+        };
+
+        Assert.Throws<ClipboardUnreadableException>(() => _sync.ReadFiles());
+    }
+
+    [Test]
+    public void AFileWrite_OffersTheFileTypesAlone_AndServesEach()
+    {
+        string[] paths = ["/tmp/hydra/My File.txt", "/tmp/hydra/dir"];
+
+        Assert.That(_sync.WriteFiles(paths, cut: false), Is.True);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_portal.Offers.Single(), Is.EquivalentTo(FileClipboard.Offered), "no text, so a paste into a text field takes nothing");
+            Assert.That(_portal.Transfer(FileClipboard.Gnome, 1), Is.EqualTo("copy\nfile:///tmp/hydra/My%20File.txt\nfile:///tmp/hydra/dir"u8.ToArray()));
+            Assert.That(_portal.Transfer(FileClipboard.UriList, 2), Is.EqualTo("file:///tmp/hydra/My%20File.txt\r\nfile:///tmp/hydra/dir\r\n"u8.ToArray()));
+            Assert.That(_portal.Transfer(FileClipboard.KdeCut, 3), Is.EqualTo("0"u8.ToArray()));
+            Assert.That(_portal.Transfer("text/plain;charset=utf-8", 4), Is.Null);
+        }
+    }
+
+    [Test]
+    public void AFileWrite_IsHydrasOwn_ReadsAsFiles_AndMovesTheCounter()
+    {
+        _portal.OtherAppCopies(new() { ["text/plain;charset=utf-8"] = "copied"u8.ToArray() });
+        var count = _sync.ChangeCount()!.Value;
+
+        _sync.WriteFiles(["/tmp/a"], cut: true);
+        _portal.ReadTypes.Clear();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_sync.ChangeCount(), Is.GreaterThan(count));
+            Assert.That(_sync.WroteAt(), Is.EqualTo(_sync.ChangeCount()));
+            Assert.That(_sync.ReadAll(), Is.EqualTo(ClipboardRead.Files));
+            Assert.That(_sync.HasFileClipboard(), Is.True, "a peer's clipboard never lands over it");
+            Assert.That(_sync.ReadFiles(), Is.Null, "Hydra's own write is no copy of the user's");
+            Assert.That(_portal.ReadTypes, Is.Empty, "Hydra's own write is never read back");
+        }
+    }
+
+    [Test]
+    public void AFileWrite_ThenATextWrite_ServesTheTextAlone()
+    {
+        _sync.WriteFiles(["/tmp/a"], cut: false);
+
+        _sync.SetClipboard(new ClipboardSnapshot("written", null, null));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_sync.ReadAll(), Is.EqualTo(ClipboardRead.Empty));
+            Assert.That(_sync.HasFileClipboard(), Is.False);
+            Assert.That(_portal.Transfer(FileClipboard.Gnome, 1), Is.Null);
+        }
+    }
+
+    [Test]
+    public void AFileWrite_ThePortalRefuses_IsNotWritten()
+    {
+        _portal.SetSelectionFails = true;
+
+        Assert.That(_sync.WriteFiles(["/tmp/a"], cut: false), Is.False);
+    }
+
+    [Test]
+    public void AFileWrite_OnTheFallback_GoesThere()
+    {
+        var fallback = new RecordingFileClipboard();
+        var sync = Create(null, fallback);
+        try
+        {
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(sync.WriteFiles(["/tmp/a"], cut: true), Is.True);
+                Assert.That(fallback.Written, Is.EqualTo(["/tmp/a"]));
+                Assert.That(sync.ReadFiles()!.Paths, Is.EqualTo(["/from/fallback"]));
+                Assert.That(sync.HasFileClipboard(), Is.True);
+            }
+        }
+        finally
+        {
+            sync.DisposeAsync().AsTask().Wait();
+        }
+    }
+
+    [Test]
+    public void FilesOnAFallbackWithoutThem_AreNone()
+    {
+        var sync = Create(null, new NullClipboardSync());
+        try
+        {
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(sync.ReadFiles(), Is.Null);
+                Assert.That(sync.WriteFiles(["/tmp/a"], cut: false), Is.False);
+            }
+        }
+        finally
+        {
+            sync.DisposeAsync().AsTask().Wait();
+        }
+    }
+
+    // a file copy whose file type breaks is unknown: never synced as its text, never taken for no files by a read
+    [Test]
+    public void AFileCopyWhoseFileTypeCannotBeRead_IsUnreadable()
+    {
+        _portal.OtherAppCopies(NautilusCopy());
+        _portal.Failing.Add(FileClipboard.Gnome);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.Throws<ClipboardUnreadableException>(() => _sync.ReadAll());
+            Assert.Throws<ClipboardUnreadableException>(() => _sync.ReadFiles());
+            Assert.That(ClipboardUtils.ReadWithFallback(_sync, null, NullLogger.Instance, "test"), Is.Null, "unknown, never its text");
+        }
+    }
+
+    // Nautilus 3.30 to 42 copied files as text alone
+    [Test]
+    public void AnOldNautilusCopy_ReadsAsFiles()
+    {
+        _portal.OtherAppCopies(new() { ["text/plain;charset=utf-8"] = "x-special/nautilus-clipboard\ncut\nfile:///home/u/a.txt\n"u8.ToArray() });
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_sync.ReadAll(), Is.EqualTo(ClipboardRead.Files));
+            Assert.That(_sync.HasFileClipboard(), Is.True);
+            Assert.That(_sync.ReadFiles(), Is.EqualTo(new CopiedFiles(["/home/u/a.txt"], true)).Using(SameFiles.Comparer));
+        }
+    }
+
+    // claimed, an old Nautilus copy is still the user's files
+    [Test]
+    public void Claim_OfAnOldNautilusCopy_KeepsItsFiles()
+    {
+        _portal.OtherAppCopies(new() { ["text/plain;charset=utf-8"] = "x-special/nautilus-clipboard\ncopy\nfile:///home/u/a.txt\n"u8.ToArray() });
+
+        ClaimThenRelease();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_sync.ReadAll(), Is.EqualTo(ClipboardRead.Files));
+            Assert.That(_sync.HasFileClipboard(), Is.True);
+            Assert.That(_sync.ReadFiles(), Is.EqualTo(new CopiedFiles(["/home/u/a.txt"], false)).Using(SameFiles.Comparer));
+        }
+    }
+
+    // asked before every write and every stream, so it reads the file types and the text, never an image
+    [Test]
+    public void HasFileClipboard_ReadsNoImage()
+    {
+        _portal.OtherAppCopies(new() { ["text/plain;charset=utf-8"] = "copied"u8.ToArray(), ["image/png"] = Png });
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_sync.HasFileClipboard(), Is.False);
+            Assert.That(_portal.ReadTypes, Is.EqualTo(["text/plain;charset=utf-8"]));
+        }
+    }
+
+    [Test]
+    public async Task HasFileClipboard_BeforeTheSessionIsUp_IsNoFiles_WithoutWaiting()
+    {
+        // a call that waited for the session would never return
+        var sync = new PortalClipboardSync(_ => new TaskCompletionSource<IPortalClipboard?>().Task, () => new NullClipboardSync(), _time,
+            NullLogger.Instance, Timeout.InfiniteTimeSpan);
+        try
+        {
+            var files = Task.Run(sync.HasFileClipboard);
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(await Settles(files), Is.True);
+                Assert.That(await files, Is.False);
+            }
+        }
+        finally
+        {
+            sync.DisposeAsync().AsTask().Wait();
+        }
+    }
+
+    // the portal never announces a copy made before the session: the probe finds it, and a claim keeps its types
+    [Test]
+    public void Claim_OfAFileCopyAlreadyThere_KeepsItsTypes()
+    {
+        _portal.AlreadyCopied(NautilusCopy());
+
+        ClaimThenRelease();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_portal.Offers.Single(), Is.EquivalentTo(NautilusCopy().Keys));
+            Assert.That(_portal.Transfer(FileClipboard.UriList, 1), Is.EqualTo(NautilusCopy()[FileClipboard.UriList]));
+        }
+    }
+
+    // a file copy on the master is claimed whole, its text with it, so its file manager still pastes it after the visit
+    [Test]
+    public void Claim_OfAFileCopy_KeepsEveryType()
+    {
+        _portal.OtherAppCopies(NautilusCopy("cut"));
+
+        ClaimThenRelease();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_portal.Offers.Single(), Is.EquivalentTo(NautilusCopy().Keys));
+            Assert.That(_portal.Transfer(FileClipboard.Gnome, 1), Is.EqualTo(NautilusCopy("cut")[FileClipboard.Gnome]));
+            Assert.That(_portal.Transfer("text/plain;charset=utf-8", 2), Is.EqualTo("/home/u/a.txt\n/home/u/b c"u8.ToArray()));
+            Assert.That(_sync.ReadAll(), Is.EqualTo(ClipboardRead.Files), "the own copy reads as itself");
+            Assert.That(_sync.ReadFiles()!.Paths, Is.EqualTo(["/home/u/a.txt", "/home/u/b c"]), "and its files are the user's");
+            Assert.That(_sync.ReadFiles()!.Cut, Is.True);
+        }
+    }
+
+    // a fallback with files of its own
+    private sealed class RecordingFileClipboard : IClipboardSync, IFileClipboard
+    {
+        public List<string> Written { get; } = [];
+
+        public ClipboardRead ReadAll() => ClipboardRead.Files;
+
+        public ClipboardSnapshot? SetClipboard(ClipboardSnapshot contents) => null;
+
+        public CopiedFiles ReadFiles() => new(["/from/fallback"], false);
+
+        public bool WriteFiles(IReadOnlyList<string> paths, bool cut)
+        {
+            Written.AddRange(paths);
+            return true;
+        }
+
+        public bool HasFileClipboard() => true;
+    }
+
     // the portal's clipboard as a test drives it: another client's copy is a set of MIME types and their bytes
     private sealed class FakePortalClipboard : IPortalClipboard
     {

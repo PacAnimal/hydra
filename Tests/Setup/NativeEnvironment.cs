@@ -4,7 +4,8 @@ namespace Tests.Setup;
 
 /// <summary>
 /// Sets variables in the C environment, where native libraries (Xlib, libwayland) read them and
-/// Environment.SetEnvironmentVariable never writes, until disposed: each is then restored as it was, or unset.
+/// Environment.SetEnvironmentVariable never writes, and in .NET's own, which the processes it starts inherit, until
+/// disposed: each is then restored as it was, or unset.
 /// </summary>
 public sealed partial class NativeEnvironment : IDisposable
 {
@@ -15,12 +16,12 @@ public sealed partial class NativeEnvironment : IDisposable
         foreach (var (name, value) in set)
         {
             _before[name] = Environment.GetEnvironmentVariable(name);
-            _ = SetEnv(name, value, 1);
+            Set(name, value);
         }
         foreach (var name in unset.Where(n => !set.ContainsKey(n)))
         {
             _before[name] = Environment.GetEnvironmentVariable(name);
-            _ = UnsetEnv(name);
+            Set(name, null);
         }
     }
 
@@ -30,11 +31,14 @@ public sealed partial class NativeEnvironment : IDisposable
     public void Dispose()
     {
         foreach (var (name, value) in _before)
-        {
-            if (value != null) _ = SetEnv(name, value, 1);
-            else _ = UnsetEnv(name);
-        }
+            Set(name, value);
         _before.Clear();
+    }
+
+    private static void Set(string name, string? value)
+    {
+        _ = value != null ? SetEnv(name, value, 1) : UnsetEnv(name);
+        Environment.SetEnvironmentVariable(name, value);
     }
 
     [LibraryImport("libc", EntryPoint = "setenv", StringMarshalling = StringMarshalling.Utf8)]

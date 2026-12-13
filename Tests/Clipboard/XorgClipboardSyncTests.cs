@@ -1040,6 +1040,168 @@ public class XorgClipboardSyncTests
 
     // -- xclip helpers (raw bytes in/out) --
 
+    // -- files, as Linux file managers put them on the clipboard --
+
+    [Test]
+    public void FileWrite_OffersTheFileTypesAlone_AndServesEach()
+    {
+        using var owner = new XorgClipboardSync();
+        Assert.That(owner.WriteFiles(["/tmp/hydra/My File.txt", "/tmp/hydra/dir"], cut: true), Is.True);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Targets(), Is.EquivalentTo((string[])["TARGETS", .. FileClipboard.Offered]), "no text, so a paste into a text field takes nothing");
+            Assert.That(XclipRead(FileClipboard.Gnome), Is.EqualTo("cut\nfile:///tmp/hydra/My%20File.txt\nfile:///tmp/hydra/dir"u8.ToArray()));
+            Assert.That(XclipRead(FileClipboard.UriList), Is.EqualTo("file:///tmp/hydra/My%20File.txt\r\nfile:///tmp/hydra/dir\r\n"u8.ToArray()));
+            Assert.That(XclipRead(FileClipboard.KdeCut), Is.EqualTo("1"u8.ToArray()));
+            Assert.That(XclipRead("UTF8_STRING"), Is.Empty);
+        }
+    }
+
+    [Test]
+    public void FileWrite_IsHydrasOwn_AndReadsAsFiles()
+    {
+        using var owner = new XorgClipboardSync();
+        var before = owner.ChangeCount()!.Value;
+
+        owner.WriteFiles(["/tmp/a"], cut: false);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(owner.ChangeCount(), Is.GreaterThan(before));
+            Assert.That(owner.WroteAt(), Is.EqualTo(owner.ChangeCount()));
+            Assert.That(owner.ReadAll(), Is.EqualTo(ClipboardRead.Files));
+            Assert.That(owner.HasFileClipboard(), Is.True, "a peer's clipboard never lands over it");
+            Assert.That(owner.ReadFiles(), Is.Null, "Hydra's own write is no copy of the user's");
+        }
+    }
+
+    [Test]
+    public void FileWrite_ThenATextWrite_ServesTheTextAlone()
+    {
+        using var owner = new XorgClipboardSync();
+        owner.WriteFiles(["/tmp/a"], cut: false);
+
+        owner.SetClipboard(new ClipboardSnapshot("written", null, null));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Targets(), Does.Not.Contain(FileClipboard.Gnome));
+            Assert.That(owner.HasFileClipboard(), Is.False);
+            Assert.That(XclipRead("UTF8_STRING"), Is.EqualTo("written"u8.ToArray()));
+        }
+    }
+
+    [Test]
+    public void FileWrite_TakenByAnotherClient_IsForgotten()
+    {
+        using var owner = new XorgClipboardSync();
+        owner.WriteFiles(["/tmp/a"], cut: false);
+
+        XclipWrite("UTF8_STRING", "theirs"u8.ToArray());
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(LosesOwnership(owner), Is.True);
+            Assert.That(owner.HasFileClipboard(), Is.False);
+            Assert.That(owner.ReadAll().Text, Is.EqualTo("theirs"));
+        }
+    }
+
+    [TestCase("copy", false)]
+    [TestCase("cut", true)]
+    public void AGnomeFileCopy_ReadsAsFiles(string verb, bool cut)
+    {
+        XclipWrite(FileClipboard.Gnome, Encoding.UTF8.GetBytes($"{verb}\nfile:///home/u/a.txt\nfile:///home/u/caf%C3%A9"));
+
+        using var reader = new XorgClipboardSync();
+        var files = reader.ReadFiles()!;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(reader.ReadAll(), Is.EqualTo(ClipboardRead.Files));
+            Assert.That(reader.HasFileClipboard(), Is.True);
+            Assert.That(files.Paths, Is.EqualTo(["/home/u/a.txt", "/home/u/café"]));
+            Assert.That(files.Cut, Is.EqualTo(cut));
+        }
+    }
+
+    [Test]
+    public void AUriListOfFiles_ReadsAsFiles()
+    {
+        XclipWrite(FileClipboard.UriList, "file:///home/u/a.txt\r\n"u8.ToArray());
+
+        using var reader = new XorgClipboardSync();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(reader.ReadAll(), Is.EqualTo(ClipboardRead.Files));
+            Assert.That(reader.ReadFiles()!.Paths, Is.EqualTo(["/home/u/a.txt"]));
+        }
+    }
+
+    [Test]
+    public void ACopiedLink_IsNoFiles()
+    {
+        XclipWrite(FileClipboard.UriList, "https://example.com/\r\n"u8.ToArray());
+
+        using var reader = new XorgClipboardSync();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(reader.ReadAll().HasFiles, Is.False);
+            Assert.That(reader.HasFileClipboard(), Is.False);
+            Assert.That(reader.ReadFiles(), Is.Null);
+        }
+    }
+
+    // Nautilus 3.30 to 42 copied files as text alone
+    [Test]
+    public void AnOldNautilusCopy_ReadsAsFiles()
+    {
+        XclipWrite("UTF8_STRING", "x-special/nautilus-clipboard\ncopy\nfile:///home/u/a.txt\n"u8.ToArray());
+
+        using var reader = new XorgClipboardSync();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(reader.ReadAll(), Is.EqualTo(ClipboardRead.Files));
+            Assert.That(reader.HasFileClipboard(), Is.True);
+            Assert.That(reader.ReadFiles(), Is.EqualTo(new CopiedFiles(["/home/u/a.txt"], false)).Using(SameFiles.Comparer));
+        }
+    }
+
+    [Test]
+    public void ReadFiles_OfText_IsNone()
+    {
+        XclipWrite("UTF8_STRING", "copied"u8.ToArray());
+
+        using var reader = new XorgClipboardSync();
+
+        Assert.That(reader.ReadFiles(), Is.Null);
+    }
+
+    // ten thousand paths run far past one property, so they cross by INCR both ways
+    [Test]
+    public void RoundTrip_TenThousandFiles_ByIncr_BetweenInstances()
+    {
+        var paths = Enumerable.Range(0, 10_000).Select(i => $"/home/u/photos/IMG {i:D5} é.jpg").ToList();
+        using var owner = new XorgClipboardSync(maxPropertyBytes: 64 * 1024);
+        using var reader = new XorgClipboardSync();
+        owner.WriteFiles(paths, cut: true);
+        XclipRead("TARGETS"); // barrier, as in RoundTrip_HtmlAndText_BetweenInstances
+
+        var files = reader.ReadFiles()!;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(FileClipboard.GnomeBytes(paths, cut: true), Has.Length.GreaterThan(64 * 1024 * 4), "well past one property");
+            Assert.That(files.Paths, Is.EqualTo(paths));
+            Assert.That(files.Cut, Is.True);
+            Assert.That(reader.ReadAll(), Is.EqualTo(ClipboardRead.Files));
+        }
+    }
+
     private static byte[] XclipRead(string target, string selection = "clipboard")
     {
         using var p = Process.Start(new ProcessStartInfo("xclip", $"-selection {selection} -o -t {target}")

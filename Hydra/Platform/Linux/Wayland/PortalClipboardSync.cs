@@ -27,11 +27,12 @@ namespace Hydra.Platform.Linux.Wayland;
 // reverse) cannot be served and fails. A transfer waits a little for the latest pull to settle (TransferWait, once per pull),
 // then serves the newest: that answer, else the own copy. The own copy is the user's, not Hydra's write: it reads back
 // as itself, moves no counter, and allows no echo fallback.
-internal sealed class PortalClipboardSync : IClipboardSync, IPullObserver, ICaptureClipboard, IAsyncDisposable
+internal sealed class PortalClipboardSync : IClipboardSync, IFileClipboard, IPullObserver, ICaptureClipboard, IAsyncDisposable
 {
     private static readonly TimeSpan ReadTimeout = TimeSpan.FromSeconds(2);
     // how long a call waits for the portal session before taking the clipboard as unknown
     private static readonly TimeSpan ConnectWait = TimeSpan.FromSeconds(2);
+    private readonly TimeSpan _connectWait;
     // how long after a write the owner changes not yet confirming it are taken as older than it
     private static readonly TimeSpan OwnNoticeWait = TimeSpan.FromSeconds(1);
     // how long a transfer waits for the latest pull to settle before serving what it has
@@ -107,10 +108,11 @@ internal sealed class PortalClipboardSync : IClipboardSync, IPullObserver, ICapt
         session.SessionLost += OnSessionLost;
     }
 
-    // tests: the portal's clipboard and the fallback from elsewhere
+    // tests: the portal's clipboard and the fallback from elsewhere, and how long a call waits for them
     internal PortalClipboardSync(Func<CancellationToken, Task<IPortalClipboard?>> clipboard, Func<IClipboardSync> fallback, TimeProvider time,
-        ILogger log)
+        ILogger log, TimeSpan? connectWait = null)
     {
+        _connectWait = connectWait ?? ConnectWait;
         _clipboard = clipboard;
         _fallbackFactory = fallback;
         _time = time;
@@ -150,7 +152,28 @@ internal sealed class PortalClipboardSync : IClipboardSync, IPullObserver, ICapt
         _ => false,
     };
 
-    public bool HasFileClipboard() => Resolve(wait: false) is { Fallback: { } fallback } && fallback.HasFileClipboard();
+    // the file types alone, and the text only when there are none, never an image; no session yet is no files
+    public bool HasFileClipboard() => Resolve(wait: false) switch
+    {
+        { Fallback: { } fallback } => fallback.HasFileClipboard(),
+        { Portal: { } portal } => FileClipboard.Holds(() => ReadPortalFiles(portal, ownWrite: true) != null),
+        _ => false,
+    };
+
+    public CopiedFiles? ReadFiles() => Resolve(wait: true) switch
+    {
+        { Fallback: IFileClipboard fallback } => fallback.ReadFiles(),
+        { Fallback: not null } => null,
+        { Portal: { } portal } => ReadPortalFiles(portal, ownWrite: false),
+        _ => throw new ClipboardUnreadableException("the portal's clipboard is not connected"),
+    };
+
+    public bool WriteFiles(IReadOnlyList<string> paths, bool cut) => Resolve(wait: true) switch
+    {
+        { Fallback: IFileClipboard fallback } => fallback.WriteFiles(paths, cut),
+        { Portal: { } portal } => _primary.Write(null, leftAt => Offer(portal, FileServing(paths, cut), clear: false, leftAt)),
+        _ => false,
+    };
 
     public bool CanUseEchoFallback()
     {
@@ -173,21 +196,13 @@ internal sealed class PortalClipboardSync : IClipboardSync, IPullObserver, ICapt
 
     public ClipboardSnapshot? SetClipboard(ClipboardSnapshot contents)
     {
-        switch (Resolve(wait: true))
+        return Resolve(wait: true) switch
         {
-            case { Fallback: { } fallback }:
-                return fallback.SetClipboard(contents);
-            case { Portal: { } portal }:
-                ClipboardSnapshot? written = null;
-                var replaced = _primary.Write(contents.PrimaryText, leftAt =>
-                {
-                    written = Offer(portal, contents, leftAt);
-                    return written != null;
-                });
-                return replaced ? written : null;
-            default:
-                return null;
-        }
+            { Fallback: { } fallback } => fallback.SetClipboard(contents),
+            { Portal: { } portal } =>
+                _primary.Write(contents.PrimaryText, leftAt => Offer(portal, Serving(contents), contents.IsClear, leftAt)) ? contents : null,
+            _ => null,
+        };
     }
 
     public bool ClearClipboard() =>
@@ -307,19 +322,20 @@ internal sealed class PortalClipboardSync : IClipboardSync, IPullObserver, ICapt
     private void KeepOthers(IPortalClipboard portal, Dictionary<string, byte[]> serving, ClipboardRead own)
     {
         IReadOnlyList<string>? offered;
-        lock (_lock) offered = _types;
+        // a file copy the probe found is kept by the types it asked for, those not there left out
+        lock (_lock) offered = _types ?? (own.HasFiles ? [.. ProbedWithFiles] : null);
         if (offered == null) return;
         var text = serving.GetValueOrDefault(WaylandMime.OfferedText[0]);
         long left = ClipboardUtils.MaxClipboardBytes - serving.Values.Distinct().Sum(v => (long)v.Length);
         foreach (var type in offered.Distinct(StringComparer.Ordinal))
         {
             if (serving.ContainsKey(type)) continue;
-            if (WaylandMime.Text.Contains(type))
+            if (WaylandMime.Text.Contains(type) && !own.HasFiles)
             {
                 if (text != null) serving[type] = text;
                 continue;
             }
-            if (Probed.Contains(type)) continue;
+            if (Probed.Contains(type) && !own.HasFiles) continue;
             // no text served as anything but text, and nothing of a concealed copy beyond what Hydra carries
             if (own.Concealed || left <= 0) continue;
             try
@@ -383,7 +399,7 @@ internal sealed class PortalClipboardSync : IClipboardSync, IPullObserver, ICapt
         lock (_lock)
         {
             // the master's own copy a claim serves reads as itself; Hydra's write reads as nothing
-            if (Owns()) return _ownCopy ?? ClipboardRead.Empty;
+            if (Owns()) return _ownCopy ?? (_serving.ContainsKey(FileClipboard.Gnome) ? ClipboardRead.Files : ClipboardRead.Empty);
             offered = _types?.ToHashSet(StringComparer.Ordinal);
             generation = _generation;
         }
@@ -434,7 +450,36 @@ internal sealed class PortalClipboardSync : IClipboardSync, IPullObserver, ICapt
     // types are unknown: each is asked for as it stands, one that is not there read as absent (Absent); none there is
     // an empty clipboard. Null when the owner changed during the probe
     private ClipboardRead? Probe(IPortalClipboard portal, long generation) =>
-        ReadKept(() => WaylandMime.ReadOffered(Probed, (type, max) => ReadIfThere(portal, type, max), Log), generation);
+        ReadKept(() => WaylandMime.ReadOffered(ProbedWithFiles, (type, max) => ReadIfThere(portal, type, max), Log), generation);
+
+    // a probe asks for a file copy's types too, so it reads as files, and a claim keeps them as the rest of the offer
+    private static HashSet<string> ProbedWithFiles { get; } = new([.. Probed, FileClipboard.Gnome, FileClipboard.UriList], StringComparer.Ordinal);
+
+    // The files on the selection, against one owner: a claim's own copy as it serves it, Hydra's write only when ownWrite
+    // asks for it, and another client's offer as read, each type asked for as it stands while the types are unknown
+    private CopiedFiles? ReadPortalFiles(IPortalClipboard portal, bool ownWrite)
+    {
+        lock (_readGate)
+        {
+            HashSet<string>? offered;
+            long generation;
+            lock (_lock)
+            {
+                if (Owns())
+                {
+                    var serving = _serving;
+                    return _ownCopy != null || ownWrite ? FileClipboard.Read(WaylandMime.Files(serving.Keys.ToHashSet(), (type, _) => serving[type])) : null;
+                }
+                offered = _types?.ToHashSet(StringComparer.Ordinal);
+                generation = _generation;
+            }
+            var files = FileClipboard.Read(offered == null
+                ? WaylandMime.Files(ProbedWithFiles, (type, max) => ReadIfThere(portal, type, max))
+                : WaylandMime.Files(offered, (type, max) => Read(portal, type, max)));
+            if (Changed(generation)) throw new ClipboardUnreadableException("the clipboard changed while its files were read");
+            return files;
+        }
+    }
 
     // one MIME type of the selection, null when it is not there (or runs past the cap); throws when it cannot be read
     private byte[]? ReadIfThere(IPortalClipboard portal, string mimeType, int maxBytes)
@@ -499,14 +544,13 @@ internal sealed class PortalClipboardSync : IClipboardSync, IPullObserver, ICapt
         return data;
     }
 
-    // Hydra's write: every format at once, the bytes kept to answer each transfer; null when the portal refused it. One
+    // Hydra's write: every format at once, the bytes kept to answer each transfer; false when the portal refused it. One
     // the portal refuses (the capture released) still lands, fitted to it, while a claim's selection stands: it
     // replaces what is served
-    private ClipboardSnapshot? Offer(IPortalClipboard portal, ClipboardSnapshot contents, Action<long> leftAt)
+    private bool Offer(IPortalClipboard portal, Dictionary<string, byte[]> serving, bool clear, Action<long> leftAt)
     {
-        var serving = Serving(contents);
         // nothing for the clipboard: left as it is, never cleared through an empty offer; CopiedPrimary keeps the selection
-        if (serving.Count == 0) return contents;
+        if (serving.Count == 0) return true;
         lock (_selectGate)
         {
             bool claims;
@@ -514,17 +558,17 @@ internal sealed class PortalClipboardSync : IClipboardSync, IPullObserver, ICapt
             if (Select(portal, serving, claim: null, expected: null, out var at, out var failed))
             {
                 leftAt(at);
-                return contents;
+                return true;
             }
-            if (claims && Replace(serving, contents.IsClear, out at))
+            if (claims && Replace(serving, clear, out at))
             {
                 if (Log.IsEnabled(LogLevel.Debug))
                     Log.LogDebug("The portal sets the clipboard only during a capture; the session's selection serves the write");
                 leftAt(at);
-                return contents;
+                return true;
             }
             if (Log.IsEnabled(LogLevel.Warning)) Log.LogWarning(failed, "The portal refused the clipboard");
-            return null;
+            return false;
         }
     }
 
@@ -715,6 +759,10 @@ internal sealed class PortalClipboardSync : IClipboardSync, IPullObserver, ICapt
         return failed == null;
     }
 
+    // a file write's types, and only those
+    private static Dictionary<string, byte[]> FileServing(IReadOnlyList<string> paths, bool cut) =>
+        FileClipboard.Offered.ToDictionary(type => type, type => FileClipboard.Serve(type, paths, cut)!, StringComparer.Ordinal);
+
     // every MIME type the snapshot can be served as; the concealed copy and the placeholder carry KDE's hint, so
     // clipboard managers keep neither
     private static Dictionary<string, byte[]> Serving(ClipboardSnapshot contents)
@@ -833,7 +881,7 @@ internal sealed class PortalClipboardSync : IClipboardSync, IPullObserver, ICapt
             }
             connecting = _connecting;
         }
-        if (!wait || !connecting.Wait(ConnectWait)) return null;   // Connect never throws
+        if (!wait || !connecting.Wait(_connectWait)) return null;   // Connect never throws
         lock (_lock) return Current();
     }
 

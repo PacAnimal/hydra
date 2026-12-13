@@ -15,7 +15,7 @@ import gi
 
 gi.require_version("Gdk", "4.0")
 gi.require_version("Gtk", "4.0")
-from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
+from gi.repository import Gdk, Gio, GLib, GObject, Gtk  # noqa: E402
 
 LEVEL3_KEYS = {"ISO_Level3_Shift", "Mode_switch"}  # AltGr keysyms
 
@@ -162,6 +162,14 @@ class Probe:
             # which GTK's image serializers don't match, so it would offer no image format at all
             self.clipboard.set_content(Gdk.ContentProvider.new_for_bytes("image/png", GLib.Bytes.new(data)))
             emit({"copied_png": True})
+        elif "copy_files" in cmd:
+            # as Nautilus copies: a GdkFileList, which GTK offers as text/uri-list and x-special/gnome-copied-files
+            files = Gdk.FileList.new_from_array([Gio.File.new_for_path(p) for p in cmd["copy_files"]])
+            self.clipboard.set_content(Gdk.ContentProvider.new_for_value(GObject.Value(Gdk.FileList, files)))
+            emit({"copied_files": cmd["copy_files"]})
+        elif "paste_files" in cmd:
+            # as Nautilus pastes: the clipboard read as a GdkFileList, through GTK's own deserializers
+            self.clipboard.read_value_async(Gdk.FileList, GLib.PRIORITY_DEFAULT, None, self.on_files)
         elif "paste" in cmd:
             self.read_text(self.clipboard, "pasted")
         elif "paste_png" in cmd:
@@ -216,6 +224,15 @@ class Probe:
                 emit({"error": f"{type(e).__name__}: {e}"})
 
         clipboard.read_text_async(None, done)
+
+    def on_files(self, cb, result):
+        try:
+            files = cb.read_value_finish(result)
+            emit({"pasted_files": [f.get_path() for f in files.get_files()] if files else None})
+        except GLib.Error:
+            emit({"pasted_files": None})
+        except Exception as e:  # noqa: BLE001
+            emit({"error": f"{type(e).__name__}: {e}"})
 
     def on_texture(self, cb, result):
         try:
