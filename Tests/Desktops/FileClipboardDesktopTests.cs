@@ -22,7 +22,7 @@ public sealed class FileClipboardDesktopTests(DesktopKind kind)
     private Desktop? _desktop;
     private Probe? _probe;
     private NativeEnvironment? _environment;
-    private IFileClipboard? _sync;
+    private ILinuxClipboard? _sync;
 
     [SetUp]
     public async Task StartDesktop()
@@ -57,7 +57,7 @@ public sealed class FileClipboardDesktopTests(DesktopKind kind)
         {
             Assert.That(files?.Paths, Is.EqualTo(Paths));
             Assert.That(files?.Cut, Is.False);
-            Assert.That(((IClipboardSync)_sync).ReadAll(), Is.EqualTo(ClipboardRead.Files), "never synced as its text");
+            Assert.That(_sync.ReadAll(), Is.EqualTo(ClipboardRead.Files), "never synced as its text");
         }
     }
 
@@ -76,7 +76,7 @@ public sealed class FileClipboardDesktopTests(DesktopKind kind)
     [Test]
     public void AFileWrite_IsHydrasOwn_UntilATextWrite()
     {
-        var sync = (IClipboardSync)_sync!;
+        var sync = _sync!;
         _sync!.WriteFiles(Paths, cut: false);
 
         using (Assert.EnterMultipleScope())
@@ -106,5 +106,33 @@ public sealed class FileClipboardDesktopTests(DesktopKind kind)
 
         Assert.That(pasted.ValueKind == JsonValueKind.String ? pasted.GetString() : null,
             Is.EqualTo(_desktop!.IsWayland ? System.Text.Encoding.UTF8.GetString(FileClipboard.UriListBytes(Paths)) : null));
+    }
+
+    // borrowed for a paste of files, then put back: GTK pastes the files during, its own copy after, as it copied it
+    [Test]
+    public async Task ABorrow_PastesItsFiles_ThenGivesGtkItsCopyBack()
+    {
+        await _probe!.Command(new { copy = "gtk's own" }, "copied");
+        var clipboard = new BorrowableClipboard(_sync!, NullLogger.Instance);
+        var count = clipboard.ChangeCount();
+        string?[]? during = null;
+
+        await clipboard.Borrow(async os =>
+        {
+            os.WriteFiles(Paths, cut: false);
+            var pasted = (await _probe.Command(new { paste_files = true }, "pasted_files")).GetProperty("pasted_files");
+            during = pasted.ValueKind == JsonValueKind.Array ? [.. pasted.EnumerateArray().Select(p => p.GetString())] : null;
+            return true;
+        }, (os, _) => os.CanUseEchoFallback());
+
+        var after = (await _probe.Command(new { paste = true }, "pasted")).GetProperty("pasted");
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(during, Is.EqualTo(Paths));
+            Assert.That(after.ValueKind == JsonValueKind.String ? after.GetString() : null, Is.EqualTo("gtk's own"));
+            Assert.That(clipboard.ReadAll().Text, Is.EqualTo("gtk's own"), "the sync reads GTK's copy as before, never Hydra's restore");
+            Assert.That(clipboard.ChangeCount(), Is.EqualTo(count), "and sees no copy made");
+        }
     }
 }

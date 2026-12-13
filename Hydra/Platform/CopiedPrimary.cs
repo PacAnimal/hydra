@@ -69,6 +69,13 @@ public sealed class CopiedPrimary(Func<long> version, Func<string?> readTextCopy
         }
     }
 
+    // what is on the clipboard now is no copy of the user's (what Hydra's borrow of it left), so it is never kept
+    public void PassOver() => Guarded("pass over the clipboard", false, () =>
+    {
+        _seen = Math.Max(_seen, version());
+        return true;
+    });
+
     // a copy made since Hydra last touched the clipboard is looked for before the write begins
     private bool Begin(string? incoming) => Guarded("begin writing clipboard", false, () =>
     {

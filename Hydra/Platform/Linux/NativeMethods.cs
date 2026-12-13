@@ -630,6 +630,11 @@ internal static partial class NativeMethods
 
     // -- clipboard / selection --
 
+    // a char* the caller frees with XFree
+    [LibraryImport(X11)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial nint XGetAtomName(nint display, nint atom);
+
     [LibraryImport(X11, StringMarshalling = StringMarshalling.Utf8)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     internal static partial nint XInternAtom(nint display, string atomName, [MarshalAs(UnmanagedType.Bool)] bool onlyIfExists);

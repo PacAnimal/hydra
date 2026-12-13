@@ -27,7 +27,7 @@ namespace Hydra.Platform.Linux.Wayland;
 // reverse) cannot be served and fails. A transfer waits a little for the latest pull to settle (TransferWait, once per pull),
 // then serves the newest: that answer, else the own copy. The own copy is the user's, not Hydra's write: it reads back
 // as itself, moves no counter, and allows no echo fallback.
-internal sealed class PortalClipboardSync : IClipboardSync, IFileClipboard, IPullObserver, ICaptureClipboard, IAsyncDisposable
+internal sealed class PortalClipboardSync : ILinuxClipboard, IPullObserver, ICaptureClipboard, IAsyncDisposable
 {
     private static readonly TimeSpan ReadTimeout = TimeSpan.FromSeconds(2);
     // how long a call waits for the portal session before taking the clipboard as unknown
@@ -156,21 +156,43 @@ internal sealed class PortalClipboardSync : IClipboardSync, IFileClipboard, IPul
     public bool HasFileClipboard() => Resolve(wait: false) switch
     {
         { Fallback: { } fallback } => fallback.HasFileClipboard(),
-        { Portal: { } portal } => FileClipboard.Holds(() => ReadPortalFiles(portal, ownWrite: true) != null),
+        { Portal: { } portal } => ClipboardUtils.Known(() => ReadPortalFiles(portal, ownWrite: true) != null),
         _ => false,
     };
 
     public CopiedFiles? ReadFiles() => Resolve(wait: true) switch
     {
-        { Fallback: IFileClipboard fallback } => fallback.ReadFiles(),
+        { Fallback: ILinuxClipboard fallback } => fallback.ReadFiles(),
         { Fallback: not null } => null,
         { Portal: { } portal } => ReadPortalFiles(portal, ownWrite: false),
         _ => throw new ClipboardUnreadableException("the portal's clipboard is not connected"),
     };
 
+    public ClipboardOffer TakeOffer() => Resolve(wait: true) switch
+    {
+        { Fallback: ILinuxClipboard fallback } => fallback.TakeOffer(),
+        { Fallback: not null } => ClipboardOffer.None,
+        { Portal: { } portal } => ReadPortalOffer(portal),
+        _ => throw new ClipboardUnreadableException("the portal's clipboard is not connected"),
+    };
+
+    public bool RestoreOffer(ClipboardOffer offer) => Resolve(wait: true) switch
+    {
+        { Fallback: ILinuxClipboard fallback } => fallback.RestoreOffer(offer),
+        { Portal: { } portal } => _primary.Write(null, leftAt => offer.Types.Count == 0
+            ? Offer(portal, Serving(ClipboardSnapshot.Placeholder), clear: true, leftAt)
+            : Offer(portal, new Dictionary<string, byte[]>(offer.Types, StringComparer.Ordinal), clear: false, leftAt)),
+        _ => false,
+    };
+
+    public void PassOver()
+    {
+        if (Resolve(wait: false) is { Fallback: null, Portal: not null }) _primary.PassOver();
+    }
+
     public bool WriteFiles(IReadOnlyList<string> paths, bool cut) => Resolve(wait: true) switch
     {
-        { Fallback: IFileClipboard fallback } => fallback.WriteFiles(paths, cut),
+        { Fallback: ILinuxClipboard fallback } => fallback.WriteFiles(paths, cut),
         { Portal: { } portal } => _primary.Write(null, leftAt => Offer(portal, FileServing(paths, cut), clear: false, leftAt)),
         _ => false,
     };
@@ -454,6 +476,29 @@ internal sealed class PortalClipboardSync : IClipboardSync, IFileClipboard, IPul
 
     // a probe asks for a file copy's types too, so it reads as files, and a claim keeps them as the rest of the offer
     private static HashSet<string> ProbedWithFiles { get; } = new([.. Probed, FileClipboard.Gnome, FileClipboard.UriList], StringComparer.Ordinal);
+
+    // Every type on the selection and its bytes, against one owner: what the session serves while it holds it, else
+    // another client's offer as read, each type asked for as it stands while the types are unknown
+    private ClipboardOffer ReadPortalOffer(IPortalClipboard portal)
+    {
+        lock (_readGate)
+        {
+            HashSet<string>? offered;
+            long generation;
+            lock (_lock)
+            {
+                if (Owns()) return ClipboardOffer.Of(_serving);
+                offered = _types?.ToHashSet(StringComparer.Ordinal);
+                generation = _generation;
+            }
+            var cap = (int)ClipboardUtils.MaxClipboardBytes;
+            var types = (offered ?? ProbedWithFiles).Select(type => new KeyValuePair<string, byte[]>(type,
+                (offered == null ? ReadIfThere(portal, type, cap) : Read(portal, type, cap)) ?? []));
+            var offer = ClipboardOffer.Of(types);
+            if (Changed(generation)) throw new ClipboardUnreadableException("the clipboard changed while its offer was read");
+            return offer;
+        }
+    }
 
     // The files on the selection, against one owner: a claim's own copy as it serves it, Hydra's write only when ownWrite
     // asks for it, and another client's offer as read, each type asked for as it stands while the types are unknown

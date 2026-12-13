@@ -218,7 +218,7 @@ public class FileClipboardTests
         {
             Assert.Throws<ClipboardUnreadableException>(() => FileClipboard.Read(Failing));
             Assert.Throws<ClipboardUnreadableException>(() => FileClipboard.IsFiles(Failing));
-            Assert.That(FileClipboard.Holds(() => FileClipboard.IsFiles(Failing)), Is.False, "unknown is no files");
+            Assert.That(ClipboardUtils.Known(() => FileClipboard.IsFiles(Failing)), Is.False, "unknown is no files");
         }
     }
 

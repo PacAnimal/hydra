@@ -13,7 +13,7 @@ namespace Hydra.Platform.Linux;
 // else the image; the formats left out are reported as refused. A file write offers text/uri-list, which GTK and Qt
 // file managers both paste, so a cut pastes as a copy; wl-copy offers it as plain text too, so a text field pastes its
 // URIs. No change counter: wl-paste --watch could follow the owners, but hashes decide where a platform keeps none.
-internal sealed class WaylandClipboardSync : IClipboardSync, IFileClipboard, IDisposable
+internal sealed class WaylandClipboardSync : ILinuxClipboard, IDisposable
 {
     private const int ReadTimeoutMs = 2000;
     // how long a write waits for wl-copy to take the clipboard before answering
@@ -55,13 +55,30 @@ internal sealed class WaylandClipboardSync : IClipboardSync, IFileClipboard, IDi
         Own(["-t", FileClipboard.UriList], FileClipboard.UriListBytes(paths), files: true);
 
     // the file types alone, and the text only when there are none, never an image
-    public bool HasFileClipboard() => FileClipboard.Holds(() =>
+    public bool HasFileClipboard() => ClipboardUtils.Known(() =>
     {
         lock (_lock)
             if (Owns())
                 return _ownerServesFiles;
         return ReadOthersFiles() != null;
     });
+
+    // every offered type as served, Hydra's own wl-copy as any other; wl-paste runs once a type, so a copy landing
+    // meanwhile can mix two owners' types, which a restore that serves one of them tolerates
+    public ClipboardOffer TakeOffer() =>
+        OfferedTypes() is { } types ? ClipboardOffer.Of(types.Select(type => new KeyValuePair<string, byte[]>(type, ReadType(type) ?? []))) : ClipboardOffer.None;
+
+    // wl-copy serves one type, so the offer's most useful: a file copy's uri-list (a cut comes back a copy), else its text,
+    // else what it has
+    public bool RestoreOffer(ClipboardOffer offer)
+    {
+        if (offer.Types.Count == 0) return SetClipboard(ClipboardSnapshot.Placeholder) != null;
+        var files = FileClipboard.IsFiles(offer.Types.GetValueOrDefault);
+        string[] preferred = [.. WaylandMime.Text, WaylandMime.Png, WaylandMime.Html, WaylandMime.Rtf];
+        var type = files ? FileClipboard.UriList : preferred.FirstOrDefault(offer.Types.ContainsKey) ?? offer.Types.Keys.First();
+        if (files && !offer.Types.ContainsKey(type)) type = FileClipboard.Gnome;
+        return Own(["-t", type], offer.Types[type], files);
+    }
 
     private static CopiedFiles? ReadOthersFiles() =>
         OfferedTypes() is { } types ? FileClipboard.Read(WaylandMime.Files(types, (type, _) => ReadType(type))) : null;

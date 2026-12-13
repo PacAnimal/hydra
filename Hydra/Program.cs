@@ -405,12 +405,11 @@ if (config != null)
         {
             case LinuxClipboard.Portal:
                 // wl-clipboard when the portal has no clipboard; the master's input handler claims it for each visit
-                services.AddSingleton<PortalClipboardSync>();
-                services.AddSingleton<IClipboardSync>(sp => sp.GetRequiredService<PortalClipboardSync>());
+                services.AddBorrowableClipboard<PortalClipboardSync>();
                 services.AddSingleton<ICaptureClipboard>(sp => sp.GetRequiredService<PortalClipboardSync>());
                 break;
             case LinuxClipboard.Xorg:
-                services.AddSingleton<IClipboardSync, XorgClipboardSync>();
+                services.AddBorrowableClipboard<XorgClipboardSync>();
                 break;
             case LinuxClipboard.Memory:
                 services.AddSingleton<IClipboardSync, MemoryClipboardSync>();

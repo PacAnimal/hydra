@@ -1845,16 +1845,20 @@ public class PortalClipboardSyncTests
     [Test]
     public void AFileWrite_OnTheFallback_GoesThere()
     {
-        var fallback = new RecordingFileClipboard();
+        var fallback = new FakeLinuxClipboard();
+        fallback.CopyFiles("/from/fallback");
         var sync = Create(null, fallback);
         try
         {
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(sync.WriteFiles(["/tmp/a"], cut: true), Is.True);
-                Assert.That(fallback.Written, Is.EqualTo(["/tmp/a"]));
                 Assert.That(sync.ReadFiles()!.Paths, Is.EqualTo(["/from/fallback"]));
+                Assert.That(sync.TakeOffer().Types.Keys, Does.Contain(FileClipboard.Gnome), "its offer too");
+                Assert.That(sync.WriteFiles(["/tmp/a"], cut: true), Is.True);
+                Assert.That(fallback.Writes, Is.EqualTo(["files"]));
                 Assert.That(sync.HasFileClipboard(), Is.True);
+                Assert.That(sync.RestoreOffer(ClipboardOffer.Of([new("text/plain", "x"u8.ToArray())])), Is.True);
+                Assert.That(fallback.Writes, Is.EqualTo(["files", "restore"]));
             }
         }
         finally
@@ -1994,24 +1998,85 @@ public class PortalClipboardSyncTests
         }
     }
 
-    // a fallback with files of its own
-    private sealed class RecordingFileClipboard : IClipboardSync, IFileClipboard
+    // another client's offer is read whole, every type it offers, so a borrow can put it back as it was
+    [Test]
+    public void TakeOffer_OfAnotherClientsCopy_ReadsEveryType()
     {
-        public List<string> Written { get; } = [];
+        _portal.OtherAppCopies(NautilusCopy());
 
-        public ClipboardRead ReadAll() => ClipboardRead.Files;
+        Assert.That(_sync.TakeOffer().Types, Is.EquivalentTo(NautilusCopy()));
+    }
 
-        public ClipboardSnapshot? SetClipboard(ClipboardSnapshot contents) => null;
+    // before the portal announces any copy, the probe's types are asked for, files included
+    [Test]
+    public void TakeOffer_OfACopyAlreadyThere_ProbesForIt()
+    {
+        _portal.AlreadyCopied(NautilusCopy());
 
-        public CopiedFiles ReadFiles() => new(["/from/fallback"], false);
+        Assert.That(_sync.TakeOffer().Types, Is.EquivalentTo(NautilusCopy()));
+    }
 
-        public bool WriteFiles(IReadOnlyList<string> paths, bool cut)
+    // a text app's copy that a borrow's Ctrl+C left, passed over, is never kept as the selection, whichever write follows
+    [TestCase(true)]
+    [TestCase(false)]
+    public void PassOver_LeavesTheSelectionAsItWas(bool restores)
+    {
+        _sync.SetPrimaryText("selected on linux");
+        _portal.OtherAppCopies(new() { ["text/plain;charset=utf-8"] = "the borrow's"u8.ToArray() });
+
+        _sync.PassOver();
+        if (restores) _sync.RestoreOffer(ClipboardOffer.Of([new("text/plain;charset=utf-8", "mine"u8.ToArray())]));
+        else _sync.SetClipboard(new ClipboardSnapshot("from peer", null, null));
+
+        Assert.That(_sync.GetPrimaryText(), Is.EqualTo("selected on linux"));
+    }
+
+    // an empty clipboard is put back as a clear
+    [Test]
+    public void RestoreOffer_OfNothing_Clears()
+    {
+        _portal.OtherAppCopies(new() { ["text/plain;charset=utf-8"] = "the borrow's"u8.ToArray() });
+
+        using (Assert.EnterMultipleScope())
         {
-            Written.AddRange(paths);
-            return true;
-        }
+            Assert.That(_sync.RestoreOffer(ClipboardOffer.None), Is.True);
 
-        public bool HasFileClipboard() => true;
+            Assert.That(_portal.Offers[^1], Is.EquivalentTo(PlaceholderFormats));
+        }
+    }
+
+    // an owner change mid-read would mix two copies' types: the offer is unknown, never put back mixed
+    [Test]
+    public void TakeOffer_ThatAnOwnerChangeStraddles_IsUnreadable()
+    {
+        _portal.OtherAppCopies(NautilusCopy());
+        _portal.DuringRead = () =>
+        {
+            _portal.DuringRead = null;
+            _portal.OtherAppCopies(new() { ["text/plain;charset=utf-8"] = "second"u8.ToArray() });
+        };
+
+        Assert.That(() => _sync.TakeOffer(), Throws.TypeOf<ClipboardUnreadableException>());
+    }
+
+    // an offer restored is served as the session's own copy, and taken again as it was
+    [Test]
+    public void RestoreOffer_ServesItsTypes_AsTheSessionsOwn()
+    {
+        _portal.OtherAppCopies(NautilusCopy());
+        var offer = _sync.TakeOffer();
+        ClaimThenRelease();
+        _sync.WriteFiles(["/tmp/other"], cut: false);
+
+        Assert.That(_sync.RestoreOffer(offer), Is.True);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_portal.Offers[^1], Is.EquivalentTo(NautilusCopy().Keys));
+            Assert.That(_portal.Transfer(FileClipboard.Gnome, 9), Is.EqualTo(NautilusCopy()[FileClipboard.Gnome]));
+            Assert.That(_sync.TakeOffer().Types, Is.EquivalentTo(NautilusCopy()));
+            Assert.That(_sync.CanUseEchoFallback(), Is.True, "Hydra's own write");
+        }
     }
 
     // the portal's clipboard as a test drives it: another client's copy is a set of MIME types and their bytes

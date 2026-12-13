@@ -37,19 +37,6 @@ internal static class FileClipboard
     internal static bool IsNautilus(string? text) =>
         text != null && text.StartsWith(NautilusHeader, StringComparison.Ordinal) && ParseNautilus(Encoding.UTF8.GetBytes(text)) != null;
 
-    // unknown is no files: a file copy that cannot be read is no reason to keep a peer's copy off the clipboard
-    internal static bool Holds(Func<bool> check)
-    {
-        try
-        {
-            return check();
-        }
-        catch (ClipboardUnreadableException)
-        {
-            return false;
-        }
-    }
-
     private static CopiedFiles? FromFileTypes(Func<string, byte[]?> read)
     {
         if (read(Gnome) is { Length: > 0 } gnome && ParseGnome(gnome) is { } copied) return copied;
