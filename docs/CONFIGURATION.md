@@ -43,7 +43,7 @@ See the [project README](../README.md) for installation and a quick-start guide.
 - No window focus on a monitor switch, no screensaver sync, and a slave sees no local input to count as activity.
 - If a visit ends before Hydra has taken over the master's clipboard (it never takes over a password manager's copy), or the slave's copy is of another kind (text vs image) than what the master's clipboard held at that visit, that copy can't be written after the return, and Hydra shows "Clipboard Transfer Failed". Formats the master's clipboard didn't hold then are dropped.
 - `hideCursor` has no effect.
-- No OSD shows: hotkey and clipboard notices are logged only.
+- The OSD needs `libcairo.so.2`. KDE, Hyprland and Sway show it on their layer shell (with `libwayland-client.so.0`). GNOME has no layer shell, so it shows there through XWayland. A GNOME session without XWayland shows none, and logs its notices only.
 - Scroll speed is tuned on GNOME (mutter); on a KDE or Hyprland master a wheel notch may scroll a remote screen faster or slower.
 - Screens are named after the compositor's outputs (`DP-1`, `HDMI-A-1`, …), as `screenDefinitions` and neighbour rules match them; a screen with no output to match is reported as `zone-0`, … (master) or `region-0`, … (slave).
 - The `screenCount` condition (and a slave's dormancy, which rests on it) counts the compositor's outputs, or XWayland's screens when the compositor cannot be asked.

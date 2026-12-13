@@ -31,4 +31,15 @@ public class OsdStyleTests
             Assert.That(OsdStyle.Place(new ScreenBounds(2560, 0, 1920, 1080), 300, 60), Is.EqualTo(new ScreenPoint(2560 + 810, 1080 - 60 - 108)));
         }
     }
+
+    [Test]
+    public void TheBottomMargin_IsATenthOfTheScreensHeight()
+    {
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(OsdStyle.BottomMargin(1080), Is.EqualTo(108));
+            Assert.That(OsdStyle.BottomMargin(1440), Is.EqualTo(144));
+            Assert.That(OsdStyle.BottomMargin(1025), Is.EqualTo(102), "rounded down, as Place has it");
+        }
+    }
 }

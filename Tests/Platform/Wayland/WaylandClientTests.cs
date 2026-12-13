@@ -10,12 +10,15 @@ public unsafe class WaylandClientTests
 {
     private static readonly nint SeatTable = 0x5EA7;
     private static readonly nint OutputTable = 0x0D7;
+    private static readonly nint SurfaceTable = 0x5F;
 
+    // a stand-in table per core interface, each its own address
     private static WaylandProtocols Built() => WaylandProtocols.Build(name => name switch
     {
         "wl_seat" => SeatTable,
         "wl_output" => OutputTable,
-        _ => 0,
+        "wl_surface" => SurfaceTable,
+        _ => 0x1000 + WaylandProtocols.CoreInterfaces.ToList().IndexOf(name),
     });
 
     private static WlInterface* Table(WaylandProtocols protocols, string name) => (WlInterface*)protocols[name];
@@ -261,6 +264,73 @@ public unsafe class WaylandClientTests
     public void AMissingCoreInterface_FailsTheBuild()
     {
         Assert.That(() => WaylandProtocols.Build(_ => 0), Throws.InvalidOperationException);
+    }
+
+    [Test]
+    public void EveryCoreInterface_IsResolvedByItsName_EvenOneNoTableNames()
+    {
+        var asked = new List<string>();
+        var protocols = WaylandProtocols.Build(name =>
+        {
+            asked.Add(name);
+            return 0x2000 + asked.Count;
+        });
+
+        Assert.That(asked, Is.EquivalentTo(WaylandProtocols.CoreInterfaces), "each asked for once, by its own name");
+        foreach (var core in WaylandProtocols.CoreInterfaces)
+            Assert.That(protocols[core], Is.EqualTo((nint)(0x2000 + asked.IndexOf(core) + 1)), core);
+    }
+
+    // -- the wlroots layer shell, as wlr-layer-shell-unstable-v1.xml declares it at version 4 --
+
+    [Test]
+    public void LayerShell_GetsALayerSurfaceForASurfaceOnAnOptionalOutput()
+    {
+        var protocols = Built();
+        var table = Table(protocols, WaylandProtocols.LayerShell);
+        var requests = (WlMessage*)table->methods;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Read(table->name), Is.EqualTo("zwlr_layer_shell_v1"));
+            Assert.That(table->version, Is.EqualTo(4));
+            Assert.That(table->event_count, Is.Zero);
+            Assert.That(Names(requests, table->method_count), Is.EqualTo(["get_layer_surface", "destroy"]));
+            var get = requests[WaylandProtocols.LayerShellGetLayerSurface];
+            Assert.That(Read(get.signature), Is.EqualTo("no?ous"));
+            var types = (nint*)get.types;
+            Assert.That(types[0], Is.EqualTo(protocols[WaylandProtocols.LayerSurface]));
+            Assert.That(types[1], Is.EqualTo(SurfaceTable));
+            Assert.That(types[2], Is.EqualTo(OutputTable));
+            Assert.That(types[3], Is.EqualTo(nint.Zero));
+            Assert.That(types[4], Is.EqualTo(nint.Zero));
+            Assert.That(Read(requests[WaylandProtocols.LayerShellDestroy].signature), Is.EqualTo("3"));
+        }
+    }
+
+    [Test]
+    public void LayerSurface_RequestsAndEventsFollowTheXml()
+    {
+        var table = Table(Built(), WaylandProtocols.LayerSurface);
+        var requests = (WlMessage*)table->methods;
+        var events = (WlMessage*)table->events;
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(Read(table->name), Is.EqualTo("zwlr_layer_surface_v1"));
+            Assert.That(table->version, Is.EqualTo(4));
+            Assert.That(Names(requests, table->method_count), Is.EqualTo(
+                ["set_size", "set_anchor", "set_exclusive_zone", "set_margin", "set_keyboard_interactivity", "get_popup", "ack_configure", "destroy", "set_layer"]));
+            Assert.That(Read(requests[WaylandProtocols.LayerSurfaceSetSize].signature), Is.EqualTo("uu"));
+            Assert.That(Read(requests[WaylandProtocols.LayerSurfaceSetAnchor].signature), Is.EqualTo("u"));
+            Assert.That(Read(requests[WaylandProtocols.LayerSurfaceSetMargin].signature), Is.EqualTo("iiii"));
+            Assert.That(Read(requests[WaylandProtocols.LayerSurfaceSetKeyboardInteractivity].signature), Is.EqualTo("u"));
+            Assert.That(Read(requests[WaylandProtocols.LayerSurfaceAckConfigure].signature), Is.EqualTo("u"));
+            Assert.That(Read(requests[WaylandProtocols.LayerSurfaceDestroy].signature), Is.Empty);
+            Assert.That(Names(events, table->event_count), Is.EqualTo(["configure", "closed"]));
+            Assert.That(Read(events[WaylandProtocols.LayerSurfaceConfigure].signature), Is.EqualTo("uuu"));
+            Assert.That(Read(events[WaylandProtocols.LayerSurfaceClosed].signature), Is.Empty);
+        }
     }
 
     // -- absolute motion --

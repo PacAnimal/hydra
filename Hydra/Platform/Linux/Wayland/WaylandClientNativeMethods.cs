@@ -1,4 +1,4 @@
-// mirrors <wayland-client-core.h>, and <sys/mman.h> for the keymap fds it hands over
+// mirrors <wayland-client-core.h>, and <sys/mman.h> for the keymap fds it hands over and the shm buffers we hand it
 // ReSharper disable InconsistentNaming
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -13,15 +13,11 @@ internal static unsafe partial class WaylandClientNativeMethods
     internal const uint WL_MARSHAL_FLAG_DESTROY = 1 << 0;
 
     internal const int PROT_READ = 0x1;
+    internal const int PROT_WRITE = 0x2;
+    internal const int MAP_SHARED = 0x01;
     internal const int MAP_PRIVATE = 0x02;
+    internal const uint MFD_CLOEXEC = 0x1;
     internal const nint MAP_FAILED = -1;
-
-    // -- exported wl_interface data symbols, resolved with NativeLibrary.GetExport --
-
-    internal const string wl_registry_interface = "wl_registry_interface";
-    internal const string wl_seat_interface = "wl_seat_interface";
-    internal const string wl_output_interface = "wl_output_interface";
-    internal const string wl_keyboard_interface = "wl_keyboard_interface";
 
     // -- display --
 
@@ -96,6 +92,14 @@ internal static unsafe partial class WaylandClientNativeMethods
     [LibraryImport(Libc)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     internal static partial int munmap(nint addr, nuint length);
+
+    [LibraryImport(Libc, StringMarshalling = StringMarshalling.Utf8, SetLastError = true)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial int memfd_create(string name, uint flags);
+
+    [LibraryImport(Libc, SetLastError = true)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial int ftruncate(int fd, long length);
 }
 
 // union wl_argument: 8 bytes on LP64

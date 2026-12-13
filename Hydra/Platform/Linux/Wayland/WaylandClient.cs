@@ -19,6 +19,8 @@ internal readonly ref struct WaylandEventArgs
 
     internal int Int(int index) => _args[index].i;
     internal uint UInt(int index) => _args[index].u;
+    // an object argument's proxy, 0 for a null one
+    internal nint Object(int index) => _args[index].o;
     // an fd the event hands over; the handler owns it and closes it
     internal int Fd(int index) => _args[index].h;
     internal string? String(int index) => Marshal.PtrToStringUTF8(_args[index].s);
@@ -100,9 +102,8 @@ internal sealed unsafe class WaylandClient : IDisposable
         _display = display;
         _log = log;
         _self = GCHandle.Alloc(this);
-        var lib = NativeLibrary.Load(Libwayland);
-        _registryInterface = NativeLibrary.GetExport(lib, wl_registry_interface);
-        _keyboardInterface = NativeLibrary.GetExport(lib, wl_keyboard_interface);
+        _registryInterface = Protocols[WaylandProtocols.Registry];
+        _keyboardInterface = Protocols[WaylandProtocols.Keyboard];
     }
 
     internal WaylandProtocols Protocols { get; } = WaylandProtocols.Shared;
@@ -327,6 +328,12 @@ internal sealed unsafe class WaylandClient : IDisposable
     internal void Defer(Action action)
     {
         lock (_lock) _deferred.Add(action);
+    }
+
+    // runs an action under the lock, so no request (a proxy's destruction) or event handler runs while it does
+    internal T Locked<T>(Func<T> action)
+    {
+        lock (_lock) return action();
     }
 
     private void Listen(nint proxy, WaylandEventHandler handler)

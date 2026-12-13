@@ -448,8 +448,8 @@ if (config != null)
     else
     {
         services.AddSingleton<IFileTransferDialog, NullFileTransferDialog>();
-        if (OperatingSystem.IsLinux() && !wayland && hasXDisplay)
-            services.AddSingleton<IOsdNotification, XorgOsdNotification>();
+        if (OperatingSystem.IsLinux())
+            services.AddSingleton(sp => LinuxOsd.Create(sp, wayland, hasXDisplay, profile.Mode));
         else
             services.AddSingleton<IOsdNotification, NullOsdNotification>();
         services.AddSingleton<IDropTargetResolver, NullDropTargetResolver>();

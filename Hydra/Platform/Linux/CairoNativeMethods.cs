@@ -23,6 +23,10 @@ internal static partial class CairoNativeMethods
 
     [LibraryImport(Cairo)]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    internal static partial nint cairo_image_surface_create_for_data(nint data, int format, int width, int height, int stride);
+
+    [LibraryImport(Cairo)]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
     internal static partial nint cairo_image_surface_get_data(nint surface);
 
     [LibraryImport(Cairo)]

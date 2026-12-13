@@ -13,15 +13,6 @@ internal sealed class WaylandOutputs : IDisposable
     private const uint OutputVersion = 4;
     private const uint XdgManagerVersion = 3;
 
-    // -- wl_output events and requests --
-
-    private const uint OutputGeometry = 0;
-    private const uint OutputMode = 1;
-    private const uint OutputDone = 2;
-    private const uint OutputScale = 3;
-    private const uint OutputNameEvent = 4;
-    private const uint OutputDescriptionEvent = 5;
-    private const uint OutputRelease = 3;
     private const uint ModeCurrent = 0x1;
 
     private readonly WaylandClient _client;
@@ -30,7 +21,7 @@ internal sealed class WaylandOutputs : IDisposable
     private readonly Dictionary<uint, Monitor> _monitors = [];
     private nint _xdgManager;
     private bool _disposed;
-    private IReadOnlyList<DetectedScreen> _screens = [];
+    private IReadOnlyList<WaylandOutput> _outputs = [];
 
     // raised off the dispatch thread's lock when an output appears, goes or changes geometry or name
     public event Action? Changed;
@@ -49,11 +40,14 @@ internal sealed class WaylandOutputs : IDisposable
         _client.Roundtrip();
     }
 
-    internal IReadOnlyList<DetectedScreen> Screens
+    internal IReadOnlyList<DetectedScreen> Screens => [.. Outputs.Select(o => o.Screen)];
+
+    // each output with a size, left to right then top to bottom, with its wl_output proxy and integer scale
+    internal IReadOnlyList<WaylandOutput> Outputs
     {
         get
         {
-            lock (_lock) return _screens;
+            lock (_lock) return _outputs;
         }
     }
 
@@ -116,15 +110,18 @@ internal sealed class WaylandOutputs : IDisposable
         }
     }
 
+    // the output unlisted before its proxy is freed: one listed is still live while its holder keeps the client's lock
     private void OnGlobalRemoved(WaylandGlobal global)
     {
         Monitor? monitor;
+        bool changed;
         lock (_lock)
         {
             if (!_monitors.Remove(global.Name, out monitor)) return;
+            changed = Relist();
         }
         Release(monitor);
-        Publish();
+        if (changed) Changed?.Invoke();
     }
 
     // -- events, on the dispatch thread under the client's lock --
@@ -183,10 +180,12 @@ internal sealed class WaylandOutputs : IDisposable
     private void Commit(Monitor monitor)
     {
         var screen = monitor.Pending.ToScreen(_xdgManager != 0);
+        var scale = monitor.Pending.Scale;
         lock (_lock)
         {
-            if (screen == monitor.Screen) return;
+            if (screen == monitor.Screen && scale == monitor.Scale) return;
             monitor.Screen = screen;
+            monitor.Scale = scale;
         }
         _client.Defer(Publish);
     }
@@ -194,19 +193,23 @@ internal sealed class WaylandOutputs : IDisposable
     private void Publish()
     {
         bool changed;
-        lock (_lock)
-        {
-            IReadOnlyList<DetectedScreen> screens =
-            [
-                .. _monitors.Values
-                    .Where(m => m.Screen != null)
-                    .OrderBy(m => m.Screen!.X).ThenBy(m => m.Screen!.Y).ThenBy(m => m.GlobalName)
-                    .Select(m => m.Screen!),
-            ];
-            changed = !screens.SequenceEqual(_screens);
-            _screens = screens;
-        }
+        lock (_lock) changed = Relist();
         if (changed) Changed?.Invoke();
+    }
+
+    // the outputs list rebuilt from the monitors, under _lock; true when it changed
+    private bool Relist()
+    {
+        IReadOnlyList<WaylandOutput> outputs =
+        [
+            .. _monitors.Values
+                .Where(m => m.Screen != null)
+                .OrderBy(m => m.Screen!.X).ThenBy(m => m.Screen!.Y).ThenBy(m => m.GlobalName)
+                .Select(m => new WaylandOutput(m.Output, m.Screen!, m.Scale)),
+        ];
+        var changed = !outputs.SequenceEqual(_outputs);
+        _outputs = outputs;
+        return changed;
     }
 
     private void Release(Monitor monitor)
@@ -227,7 +230,7 @@ internal sealed class WaylandOutputs : IDisposable
             _disposed = true;
             monitors = [.. _monitors.Values];
             _monitors.Clear();
-            _screens = [];
+            _outputs = [];
         }
         foreach (var monitor in monitors) Release(monitor);
         if (_xdgManager != 0) _client.Destroy(_xdgManager, XdgOutputManagerDestroy);
@@ -242,6 +245,7 @@ internal sealed class WaylandOutputs : IDisposable
         internal nint XdgOutput { get; set; }
         internal OutputState Pending { get; } = new();
         internal DetectedScreen? Screen { get; set; }
+        internal int Scale { get; set; } = 1;
     }
 
     // what the events so far said about one output
@@ -286,3 +290,7 @@ internal sealed class WaylandOutputs : IDisposable
         }
     }
 }
+
+// one output as WaylandOutputs follows it: its proxy on that client's connection, its screen in the logical layout and
+// its integer scale (wl_output.scale), which a client draws its buffers at
+internal sealed record WaylandOutput(nint Proxy, DetectedScreen Screen, int Scale);
