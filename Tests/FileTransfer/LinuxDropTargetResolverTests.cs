@@ -20,8 +20,7 @@ public class LinuxDropTargetResolverTests
     private FakeLinuxClipboard _os = null!;
     private FakeShortcutInjector _injector = null!;
     private RecordingOsd _osd = null!;
-    private bool _refused;
-    private bool _home;
+    private bool _ready;
     private LinuxDropTargetResolver _resolver = null!;
 
     [OneTimeSetUp]
@@ -35,8 +34,7 @@ public class LinuxDropTargetResolverTests
     {
         _root = TestPaths.FreshFixtureRoot(nameof(LinuxDropTargetResolverTests));
         _staging = Path.Combine(_root, "cache", "hydra", "incoming");
-        _refused = false;
-        _home = true;
+        _ready = true;
         Use(new FakeLinuxClipboard());
     }
 
@@ -55,8 +53,7 @@ public class LinuxDropTargetResolverTests
         _os = os;
         _injector = new FakeShortcutInjector(_time);
         _osd = new RecordingOsd();
-        _resolver = new LinuxDropTargetResolver(new BorrowableClipboard(os, new CapturingLog<BorrowableClipboard>()), _injector, _osd, () => _home,
-            () => _refused,
+        _resolver = new LinuxDropTargetResolver(new BorrowableClipboard(os, new CapturingLog<BorrowableClipboard>()), _injector, _osd, () => _ready,
             _staging, _time, new CapturingLog<LinuxDropTargetResolver>());
     }
 
@@ -93,8 +90,8 @@ public class LinuxDropTargetResolverTests
     [Test]
     public void EachTransfer_StagesInAFolderOfItsOwn_OnlyItsOwnerCanOpen()
     {
-        var first = _resolver.GetPasteDirectory()!;
-        var second = _resolver.GetPasteDirectory()!;
+        var first = _resolver.GetPasteDirectory();
+        var second = _resolver.GetPasteDirectory();
 
         using (Assert.EnterMultipleScope())
         {
@@ -124,22 +121,10 @@ public class LinuxDropTargetResolverTests
     }
 
     [Test]
-    public void WhereTheClipboardCannotBeSet_ThePasteIsRefused_BeforeAnythingIsStaged()
-    {
-        _refused = true;
-
-        using (Assert.EnterMultipleScope())
-        {
-            Assert.That(_resolver.GetPasteDirectory(), Is.Null);
-            Assert.That(Directory.Exists(_staging), Is.False);
-        }
-    }
-
-    [Test]
     public async Task TheTopLevelItems_GoOnTheClipboardAsACut_OneCtrlVTakesThem_AndTheClipboardIsPutBack()
     {
         _os.Copy("mine");
-        var staging = _resolver.GetPasteDirectory()!;
+        var staging = _resolver.GetPasteDirectory();
         CopiedFiles? pasted = null;
         _injector.OnPress = _ => pasted = _os.PasteFiles();
 
@@ -156,11 +141,35 @@ public class LinuxDropTargetResolverTests
         }
     }
 
+    // a GNOME or KDE master at home: the files go on the keys' own clipboard, which goes with them after the paste
+    [Test]
+    public async Task OnTheKeysOwnClipboard_TheFilesArePasted_TheRunsClipboardUntouched()
+    {
+        _os.Copy("mine");
+        var keys = new FakeLinuxClipboard();
+        _injector.Clipboard = keys;
+        var staging = _resolver.GetPasteDirectory();
+        CopiedFiles? pasted = null;
+        _injector.OnPress = _ => pasted = keys.PasteFiles();
+
+        await Paste(staging);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(pasted!.Paths, Is.EquivalentTo([Path.Combine(staging, "a.txt"), Path.Combine(staging, "folder")]));
+            Assert.That(_os.Writes, Is.Empty, "the run's clipboard untouched");
+            Assert.That(ServedText, Is.EqualTo("mine"));
+            Assert.That(keys.Writes, Does.Not.Contain("restore"));
+            Assert.That(_injector.Closed, Is.EqualTo(1), "the keys closed after the paste");
+            Assert.That(_osd.Shown.Count, Is.Zero);
+        }
+    }
+
     [Test]
     public async Task FilesNothingTook_AreDeleted_AndSaidSo()
     {
         _os.Copy("mine");
-        var staging = _resolver.GetPasteDirectory()!;
+        var staging = _resolver.GetPasteDirectory();
 
         await Paste(staging);
 
@@ -178,7 +187,7 @@ public class LinuxDropTargetResolverTests
     public async Task AFetch_NeverPutsTheClipboardBackEarly()
     {
         _os.Copy("mine");
-        var staging = _resolver.GetPasteDirectory()!;
+        var staging = _resolver.GetPasteDirectory();
         _injector.OnPress = _ => _os.PasteFiles();
 
         _resolver.MoveToDestination(Received(), staging);
@@ -193,32 +202,32 @@ public class LinuxDropTargetResolverTests
         Assert.That(ServedText, Is.EqualTo("mine"));
     }
 
-    // a master's grab takes what it presses during a visit, so the press waits for the cursor home
+    // a master's grab takes what it presses during a visit, and a Wayland panel has the keyboard, so the press waits
     [Test]
-    public async Task AwayFromHome_ThePressWaitsForTheCursor()
+    public async Task UntilTheKeysReachTheApp_ThePressWaits()
     {
-        _home = false;
-        var staging = _resolver.GetPasteDirectory()!;
+        _ready = false;
+        var staging = _resolver.GetPasteDirectory();
         _injector.OnPress = _ => _os.PasteFiles();
 
         _resolver.MoveToDestination(Received(), staging);
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(await _time.Started.Next("a look for the cursor"), Is.EqualTo(LinuxDropTargetResolver.Poll));
+            Assert.That(await _time.Started.Next("a look for the keys"), Is.EqualTo(LinuxDropTargetResolver.Poll));
             Assert.That(_injector.Pressed, Is.Empty);
         }
-        _home = true;
+        _ready = true;
         await Settle();
 
         Assert.That(_injector.Pressed, Is.EqualTo(['v']));
     }
 
-    // a cursor that never came home is no sign nothing would take the files: they are kept, and said so
+    // never ready is no sign nothing would take the files: they are kept, and said so
     [Test]
-    public async Task ACursorThatNeverCameHome_KeepsTheFiles()
+    public async Task NeverReady_KeepsTheFiles()
     {
-        _home = false;
-        var staging = _resolver.GetPasteDirectory()!;
+        _ready = false;
+        var staging = _resolver.GetPasteDirectory();
 
         await Paste(staging);
 
@@ -234,7 +243,7 @@ public class LinuxDropTargetResolverTests
     [Test]
     public void ATransferThatEndedBeforeThePaste_LetsItsStagingGo_AndNoOtherFolder()
     {
-        var staging = _resolver.GetPasteDirectory()!;
+        var staging = _resolver.GetPasteDirectory();
         var other = Directory.CreateDirectory(Path.Combine(_root, "not staging")).FullName;
 
         _resolver.Discard(staging);
@@ -253,7 +262,7 @@ public class LinuxDropTargetResolverTests
     {
         Use(new FakeLinuxClipboard(fetches: false));
         _os.Copy("mine");
-        var staging = _resolver.GetPasteDirectory()!;
+        var staging = _resolver.GetPasteDirectory();
 
         _resolver.MoveToDestination(Received(), staging);
         using (Assert.EnterMultipleScope())
@@ -276,17 +285,18 @@ public class LinuxDropTargetResolverTests
     [TestCase(nameof(ShortcutPress.KeysHeld))]
     [TestCase(nameof(ShortcutPress.Denied))]
     [TestCase(nameof(ShortcutPress.Unavailable))]
-    public async Task APressNotMade_KeepsTheFiles_AndPutsTheClipboardBack(string outcome)
+    public async Task KeysRefused_KeepTheFiles_AndLeaveTheClipboardAlone(string outcome)
     {
         _os.Copy("mine");
         _injector.Outcome = Enum.Parse<ShortcutPress>(outcome);
-        var staging = _resolver.GetPasteDirectory()!;
+        var staging = _resolver.GetPasteDirectory();
 
         await Paste(staging);
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(File.Exists(Path.Combine(staging, "a.txt")), Is.True);
+            Assert.That(_os.Writes, Is.Empty, "nothing written to a clipboard the keys could not be had for");
             Assert.That(ServedText, Is.EqualTo("mine"));
         }
         Assert.That(await _osd.Shown.Next("the files kept"), Is.EqualTo(LinuxDropTargetResolver.KeptOsd));
@@ -295,7 +305,7 @@ public class LinuxDropTargetResolverTests
     [Test]
     public void TheSweep_TakesStagingOlderThanADay_NeverOneInUse_NorWhatALinkPointsAt()
     {
-        var inUse = _resolver.GetPasteDirectory()!;
+        var inUse = _resolver.GetPasteDirectory();
         var old = Directory.CreateDirectory(Path.Combine(_staging, "old")).FullName;
         File.WriteAllText(Path.Combine(old, "left.txt"), "left");
         var recent = Directory.CreateDirectory(Path.Combine(_staging, "recent")).FullName;

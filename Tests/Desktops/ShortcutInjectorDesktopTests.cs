@@ -119,7 +119,7 @@ public sealed class ShortcutInjectorDesktopTests(DesktopKind kind)
         if (!_desktop.IsWayland) return new XorgShortcutInjector(TimeProvider.System);
         _session = new WaylandSession(Mode.Master, new ConfigDir(Path.Combine(TestPaths.FreshFixtureRoot(nameof(ShortcutInjectorDesktopTests)), "hydra.conf")),
             _log, TimeProvider.System);
-        return new WaylandShortcutInjector(_session, () => false, _osd, _log, TimeProvider.System);
+        return new WaylandShortcutInjector(_session, () => false, () => false, _osd, _log, TimeProvider.System);
     }
 
     // whether the app saw a key that is no modifier pressed, kept as _landed

@@ -38,27 +38,55 @@ internal sealed class BorrowableClipboard(ILinuxClipboard inner, ILogger log) : 
         await _borrowing.WaitAsync();
         try
         {
-            var opened = Open();
-            var ours = false;
-            try
-            {
-                var result = await during(inner);
-                ours = ClipboardUtils.Known(() => stillOurs(inner, result));
-                return result;
-            }
-            catch
-            {
-                ours = ClipboardUtils.Known(inner.CanUseEchoFallback);
-                throw;
-            }
-            finally
-            {
-                End(opened, ours);
-            }
+            return await Lend(during, stillOurs, instead: null);
         }
         finally
         {
             _borrowing.Release();
+        }
+    }
+
+    // A borrow pressing its shortcut on keys opened in its turn and closed after it, so no two borrows' keys stand at
+    // once (a Wayland master's is a portal session). The keys' own clipboard, when they have one, is lent in place of
+    // the run's, and nothing is put back but a peer's write: what that clipboard serves goes with the keys. Keys refused
+    // are lent nothing, the borrow answering refused's result untouched
+    public async Task<T> Borrow<T>(IShortcutInjector injector, Func<IShortcutKeys, ILinuxClipboard, Task<T>> during, Func<ILinuxClipboard, T, bool> stillOurs,
+        Func<ShortcutPress, T> refused, CancellationToken cancel)
+    {
+        await _borrowing.WaitAsync(cancel);
+        try
+        {
+            await using var keys = await injector.Open(cancel);
+            // an open may complete on a portal bus's read loop, which the borrow's synchronous clipboard calls would block
+            await Task.Yield();
+            if (keys.Refused is { } why) return refused(why);
+            return await Lend(os => during(keys, os), stillOurs, keys.Clipboard);
+        }
+        finally
+        {
+            _borrowing.Release();
+        }
+    }
+
+    private async Task<T> Lend<T>(Func<ILinuxClipboard, Task<T>> during, Func<ILinuxClipboard, T, bool> stillOurs, ILinuxClipboard? instead)
+    {
+        var opened = Open(putBack: instead == null);
+        var lent = instead ?? inner;
+        var ours = false;
+        try
+        {
+            var result = await during(lent);
+            ours = ClipboardUtils.Known(() => stillOurs(lent, result));
+            return result;
+        }
+        catch
+        {
+            ours = ClipboardUtils.Known(lent.CanUseEchoFallback);
+            throw;
+        }
+        finally
+        {
+            End(opened, ours);
         }
     }
 
@@ -158,8 +186,8 @@ internal sealed class BorrowableClipboard(ILinuxClipboard inner, ILogger log) : 
                 _selection = selection;
     }
 
-    // the bracket over the clipboard as the sync sees it, and its offer, taken again while a copy lands meanwhile
-    private Opened Open()
+    // the bracket over the clipboard as the sync sees it, and its offer to put back, taken again while a copy lands meanwhile
+    private Opened Open(bool putBack)
     {
         for (var attempt = 1; ; attempt++)
         {
@@ -169,7 +197,7 @@ internal sealed class BorrowableClipboard(ILinuxClipboard inner, ILogger log) : 
             lock (_writeGate)
             {
                 raw = inner.ChangeCount();
-                before = View();
+                before = View(read: putBack);
                 var selection = inner.GetPrimaryText();
                 lock (_lock)
                 {
@@ -180,34 +208,34 @@ internal sealed class BorrowableClipboard(ILinuxClipboard inner, ILogger log) : 
                     if (attempt == 1) _deferredWrites = 0;
                 }
             }
-            var offer = before.Read is { Concealed: true } ? null : Offer();
-            if (raw == null || inner.ChangeCount() == raw) return new Opened(before, offer);
+            var offer = !putBack || before.Read is { Concealed: true } ? null : Offer();
+            if (raw == null || inner.ChangeCount() == raw) return new Opened(before, offer, putBack);
             if (attempt == OpenAttempts)
             {
                 log.LogWarning("The clipboard kept changing as Hydra borrowed it, so it will not be put back");
-                return new Opened(before, null);
+                return new Opened(before, null, putBack);
             }
         }
     }
 
-    // the clipboard as the sync sees it outside a borrow
-    private Before View()
+    // the clipboard as the sync sees it outside a borrow, unknown unless read: what is never put back is never read
+    private Before View(bool read)
     {
         if (Standing() is { } restored) return restored.Before;
-        ClipboardRead? read;
+        ClipboardRead? contents;
         try
         {
-            read = inner.ReadAll();
+            contents = read ? inner.ReadAll() : null;
         }
         catch (ClipboardUnreadableException)
         {
-            read = null;
+            contents = null;
         }
         var raw = inner.ChangeCount();
         var wrote = inner.WroteAt();
         long offset;
         lock (_lock) offset = _offset;
-        return new Before(raw - offset, wrote - offset, read, inner.CanUseEchoFallback(), inner.HasFileClipboard());
+        return new Before(raw - offset, wrote - offset, contents, inner.CanUseEchoFallback(), read && inner.HasFileClipboard());
     }
 
     private ClipboardOffer? Offer()
@@ -238,8 +266,8 @@ internal sealed class BorrowableClipboard(ILinuxClipboard inner, ILogger log) : 
                 deferred = _deferred;
                 writes = _deferredWrites;
             }
-            if (ours) inner.PassOver();
-            var restored = ours && Restore(before, opened.Offer, deferred);
+            if (ours && opened.PutBack) inner.PassOver();
+            var restored = ours && Restore(before, opened, deferred);
             var raw = restored ? inner.WroteAt() ?? inner.ChangeCount() : inner.ChangeCount();
             lock (_lock)
             {
@@ -253,8 +281,9 @@ internal sealed class BorrowableClipboard(ILinuxClipboard inner, ILogger log) : 
         }
     }
 
-    private bool Restore(Before before, ClipboardOffer? offer, Func<bool>? deferred)
+    private bool Restore(Before before, Opened opened, Func<bool>? deferred)
     {
+        var offer = opened.Offer;
         try
         {
             if (deferred != null)
@@ -266,6 +295,11 @@ internal sealed class BorrowableClipboard(ILinuxClipboard inner, ILogger log) : 
             if (before.Read is { Concealed: true })
             {
                 log.LogInformation("The clipboard held a concealed copy, which Hydra does not put back after borrowing it");
+                return false;
+            }
+            if (!opened.PutBack)
+            {
+                log.LogInformation("The clipboard Hydra borrowed is not put back here, as only the press's own session could serve it");
                 return false;
             }
             if (offer == null) return false;
@@ -300,8 +334,9 @@ internal sealed class BorrowableClipboard(ILinuxClipboard inner, ILogger log) : 
     // the clipboard as the sync saw it when a borrow began: Read null when it could not be read
     private sealed record Before(long? Count, long? WroteAt, ClipboardRead? Read, bool EchoFallback, bool HasFiles);
 
-    // a borrow's start: the clipboard as it was, and its offer, null when it cannot be put back
-    private sealed record Opened(Before Before, ClipboardOffer? Offer);
+    // a borrow's start: the clipboard as it was, and its offer, null when it cannot be put back; PutBack false when the
+    // clipboard lent was another's
+    private sealed record Opened(Before Before, ClipboardOffer? Offer, bool PutBack);
 
     // a restore of what was there, at the inner count it left
     private sealed record Restored(long? RawAt, Before Before);

@@ -55,6 +55,28 @@ public class LinuxFileSelectionDetectorTests
         }
     }
 
+    // a GNOME or KDE master at home: the keys' session serves the clipboard, which goes with it, so the copy is made and
+    // read there, the run's clipboard is never touched, and nothing is put back
+    [Test]
+    public void TheKeysOwnClipboard_IsLentInstead_AndNothingIsPutBack()
+    {
+        _os.Copy("mine");
+        var keys = new FakeLinuxClipboard();
+        _injector.Clipboard = keys;
+        _injector.OnPress = _ => keys.CopyFiles("/home/u/a.txt");
+
+        var result = _detector.GetSelectedPaths(CancellationToken.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Paths, Is.EqualTo(["/home/u/a.txt"]));
+            Assert.That(_os.Writes, Is.Empty, "the run's clipboard untouched");
+            Assert.That(ServedText, Is.EqualTo("mine"));
+            Assert.That(keys.Writes, Does.Not.Contain("restore"), "nothing put back on the keys' clipboard");
+            Assert.That(_injector.Closed, Is.EqualTo(_injector.Opened).And.EqualTo(1), "the keys closed after the borrow");
+        }
+    }
+
     [Test]
     public void WithoutACounter_TheFilesAreStillReadAndPutBack()
     {
@@ -133,7 +155,7 @@ public class LinuxFileSelectionDetectorTests
     [TestCase(nameof(ShortcutPress.KeysHeld))]
     [TestCase(nameof(ShortcutPress.Denied))]
     [TestCase(nameof(ShortcutPress.Unavailable))]
-    public void APressThatCouldNotBeMade_FailsTheCopy_AndPutsTheClipboardBack(string outcome)
+    public void KeysRefused_FailTheCopy_AndLeaveTheClipboardAlone(string outcome)
     {
         _os.Copy("mine");
         _injector.Outcome = Enum.Parse<ShortcutPress>(outcome);
@@ -143,6 +165,7 @@ public class LinuxFileSelectionDetectorTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(result.Failed, Is.True);
+            Assert.That(_os.Writes, Is.Empty, "not even cleared");
             Assert.That(ServedText, Is.EqualTo("mine"));
         }
     }

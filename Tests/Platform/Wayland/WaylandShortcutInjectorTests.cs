@@ -18,6 +18,7 @@ public class WaylandShortcutInjectorTests
     private RecordingOsd _osd = null!;
     private readonly List<RecordingDevice> _opened = [];
     private bool _held;
+    private bool _runOnPortal;
 
     [OneTimeSetUp]
     public void RequireLinux()
@@ -34,12 +35,13 @@ public class WaylandShortcutInjectorTests
         _osd = new RecordingOsd();
         _opened.Clear();
         _held = false;
+        _runOnPortal = false;
     }
 
     [TearDown]
     public void TearDown() => _session.Dispose();
 
-    private WaylandShortcutInjector Injector => new(_session, () => _held, _osd, NullLogger.Instance, _time);
+    private WaylandShortcutInjector Injector => new(_session, () => _held, () => _runOnPortal, _osd, NullLogger.Instance, _time);
 
     private static string Keymap(string layout, string? variant = null) =>
         XkbKeymapLookup.KeymapTextFromNames(new LinuxInputConfig.XkbNames(layout, "pc105", variant, null));
@@ -62,6 +64,72 @@ public class WaylandShortcutInjectorTests
         await Task.WhenAny(_time.Started.Next("the settle"), pressing).WaitAsync(Bound);
         _time.Advance(WaylandShortcutInjector.Settle);
         return await pressing.WaitAsync(Bound);
+    }
+
+    // a GNOME or KDE master at home borrows its keyboard session's clipboard, let go of before the keyboard
+    [Test]
+    public async Task TheKeyboardSessionsClipboard_IsLent_AndLetGoOfBeforeTheKeyboard()
+    {
+        Keyboards(Keymap("us"));
+        List<string> order = [];
+        var portal = new SilentPortalClipboard(order);
+        _session.KeysClipboard = () => portal;
+
+        await using (var keys = await Injector.Open(CancellationToken.None))
+        {
+            Assert.That(keys.Clipboard, Is.InstanceOf<PortalClipboardSync>());
+            keys.Clipboard!.ReadAll();
+            Assert.That(portal.Listened, Is.True, "the sync took the session's clipboard");
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(order, Is.EqualTo(["clipboard, listened to: False"]), "the sync let go of it first");
+            Assert.That(_opened.Single().Disposed, Is.True);
+        }
+    }
+
+    // where the portal enabled no clipboard for the keyboard's session, the run's own is borrowed
+    [Test]
+    public async Task AKeyboardWithoutAClipboard_LendsNone()
+    {
+        Keyboards(Keymap("us"));
+
+        await using var keys = await Injector.Open(CancellationToken.None);
+
+        Assert.That(keys.Clipboard, Is.Null);
+    }
+
+    // a run whose clipboard is the capture's portal one may not touch it at home, so keys that bring none press nothing
+    [Test]
+    public async Task OnAPortalRun_AKeyboardWithoutAClipboard_IsUnavailable_AndClosed()
+    {
+        Keyboards(Keymap("us"));
+        _runOnPortal = true;
+
+        Assert.That(await Injector.PressControl('c', null, CancellationToken.None), Is.EqualTo(ShortcutPress.Unavailable));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_opened.Single().Sent, Is.Empty);
+            Assert.That(_opened.Single().Disposed, Is.True);
+        }
+    }
+
+    // with its session's clipboard, a portal run's keys press as any
+    [Test]
+    public async Task OnAPortalRun_AKeyboardWithAClipboard_Presses()
+    {
+        Keyboards(Keymap("us"));
+        _runOnPortal = true;
+        _session.KeysClipboard = () => new SilentPortalClipboard([]);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(await Press('c'), Is.EqualTo(ShortcutPress.Pressed));
+
+            Assert.That(_opened.Single().Sent, Is.EqualTo(CtrlOn(KeyC)));
+        }
     }
 
     [Test]

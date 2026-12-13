@@ -4,9 +4,10 @@ using Microsoft.Extensions.Logging;
 namespace Hydra.Platform.Linux;
 
 // The file manager's selection, as its own Ctrl+C copies it: the clipboard is borrowed and cleared, Ctrl+C pressed, and
-// what lands read as files, then the clipboard is put back. Nothing landing, or a copy that is not files, is nothing
-// selected; the files there before are never taken for the selection. A cut is read as a copy, so the source stays.
-// Linux cannot tell which app has the keyboard, so whatever does is asked
+// what lands read as files, then the clipboard is put back (the keys' own clipboard, a GNOME or KDE master's at home, is
+// not: the copy stays). Nothing landing, or a copy that is not files, is nothing selected; the files there before are
+// never taken for the selection. A cut is read as a copy, so the source stays. Linux cannot tell which app has the
+// keyboard, so whatever does is asked
 internal sealed class LinuxFileSelectionDetector(BorrowableClipboard clipboard, IShortcutInjector injector, TimeProvider time, ILogger log)
     : IFileSelectionDetector
 {
@@ -23,15 +24,15 @@ internal sealed class LinuxFileSelectionDetector(BorrowableClipboard clipboard, 
     {
         try
         {
-            var copied = await clipboard.Borrow(async os =>
+            var copied = await clipboard.Borrow(injector, async (keys, os) =>
             {
                 // cleared first, so a copy landing is one that moved it off Hydra's write
                 if (!os.ClearClipboard()) return Copied.Failed;
-                var press = await injector.PressControl('c', landed => Landed(os, landed), cancel);
+                var press = await keys.PressControl('c', landed => Landed(os, landed), cancel);
                 if (press == ShortcutPress.NotLanded) return Copied.Nothing;
                 if (press != ShortcutPress.Pressed) return Copied.Failed;
                 return new Copied(true, true, os.ReadFiles(), os.ChangeCount());
-            }, (os, copied) => copied.StillThere(os));
+            }, (os, copied) => copied.StillThere(os), _ => Copied.Failed, cancel);
             return copied.Result(log);
         }
         catch (ClipboardUnreadableException ex)

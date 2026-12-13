@@ -69,9 +69,9 @@ public class LinuxFileJourneyTests
         var received = Path.Combine(_root, "received");
         using (await sent.ExtractTo(received)) { }
         _app.SetClipboard(new ClipboardSnapshot("copied on the target", null, null));
-        var resolver = new LinuxDropTargetResolver(_clipboard, _keys, new RecordingOsd(), () => true, () => false, Path.Combine(_root, "incoming"),
+        var resolver = new LinuxDropTargetResolver(_clipboard, _keys, new RecordingOsd(), () => true, Path.Combine(_root, "incoming"),
             TimeProvider.System, new CapturingLog<LinuxDropTargetResolver>());
-        var staging = resolver.GetPasteDirectory()!;
+        var staging = resolver.GetPasteDirectory();
         resolver.MoveToDestination(received, staging);
         await resolver.Pasting.WaitAsync(TestBound.Bound);
 

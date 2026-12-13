@@ -5,13 +5,31 @@ namespace Hydra.Platform.Linux;
 // as the Latin shortcut
 internal sealed class XorgShortcutInjector(TimeProvider time) : IShortcutInjector
 {
-    public async Task<ShortcutPress> PressControl(char key, Func<CancellationToken, Task<bool>>? landed, CancellationToken cancel)
+    public async Task<IShortcutKeys> Open(CancellationToken cancel)
     {
         var display = NativeMethods.XOpenDisplay(null);
-        if (display == nint.Zero) return ShortcutPress.Unavailable;
+        if (display == nint.Zero) return new RefusedKeys(ShortcutPress.Unavailable);
+        var keys = new Keys(display);
         try
         {
-            if (!await KeysUp.Wait(() => XorgDisplayHelper.HeldKeycodes(display).Count > 0, time, cancel)) return ShortcutPress.KeysHeld;
+            if (!await KeysUp.Wait(() => XorgDisplayHelper.HeldKeycodes(display).Count > 0, time, cancel))
+            {
+                await keys.DisposeAsync();
+                return new RefusedKeys(ShortcutPress.KeysHeld);
+            }
+            return keys;
+        }
+        catch
+        {
+            await keys.DisposeAsync();
+            throw;
+        }
+    }
+
+    private sealed class Keys(nint display) : IShortcutKeys
+    {
+        public async Task<ShortcutPress> PressControl(char key, Func<CancellationToken, Task<bool>>? landed, CancellationToken cancel)
+        {
             var control = NativeMethods.XKeysymToKeycode(display, XorgVirtualKey.Control_L);
             if (control == 0 || KeyFor(display, key) is not { } code) return ShortcutPress.Unavailable;
             return await ShortcutLanding.Press(() =>
@@ -24,9 +42,11 @@ internal sealed class XorgShortcutInjector(TimeProvider time) : IShortcutInjecto
                 return true;
             }, landed, cancel);
         }
-        finally
+
+        public ValueTask DisposeAsync()
         {
             _ = NativeMethods.XCloseDisplay(display);
+            return ValueTask.CompletedTask;
         }
     }
 

@@ -36,4 +36,6 @@ internal static class Keys
     public static readonly int[] RelativeMouseHotkey = [KeyLeftCtrl, KeyLeftAlt, KeyLeftMeta, KeyM];
     public static readonly int[] CursorLockHotkey = [KeyLeftCtrl, KeyLeftAlt, KeyLeftMeta, KeyK];
     public static readonly int[] SwitchRightHotkey = [KeyLeftCtrl, KeyLeftAlt, KeyLeftMeta, KeyRight];
+    public static readonly int[] CopyFilesHotkey = [KeyLeftCtrl, KeyLeftAlt, KeyLeftMeta, KeyC];
+    public static readonly int[] PasteFilesHotkey = [KeyLeftCtrl, KeyLeftAlt, KeyLeftMeta, KeyV];
 }

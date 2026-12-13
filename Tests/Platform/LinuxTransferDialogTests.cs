@@ -62,6 +62,24 @@ public class LinuxTransferDialogTests
         }
     }
 
+    // a paste's Ctrl+V waits while the panel is up, as on Wayland it has the keyboard
+    [Test]
+    public async Task Showing_FromTheFirstView_UntilThePanelIsHidden()
+    {
+        var dialog = Dialog();
+        Assert.That(dialog.Showing, Is.False);
+
+        // before the dialog's thread has drawn it too
+        dialog.ShowTransferring(OneFile);
+        Assert.That(dialog.Showing, Is.True);
+        await dialog.Drained();
+        Assert.That(dialog.Showing, Is.True);
+
+        dialog.Close();
+        await dialog.Drained();
+        Assert.That(dialog.Showing, Is.False);
+    }
+
     // the button, Escape or the window's close: the transfer under way is cancelled, and the panel hidden
     [Test]
     public async Task TheWindowsDismissal_CancelsTheTransfer_AndHidesThePanel()

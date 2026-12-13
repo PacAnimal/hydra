@@ -4,12 +4,16 @@
 Opens one undecorated fullscreen window on the first monitor and prints one JSON
 object per line to stdout for every input event. Reads JSON commands from stdin
 (clipboard, primary selection, present, hide, show, quit) and answers each with one line.
+As a file manager (file_manager), Ctrl+C copies its selection and Ctrl+V pastes the
+clipboard's files into its folder, as Nautilus does.
 Requires python3-gobject and GTK 4; no pip packages.
 """
 import base64
 import json
 import os
+import shutil
 import sys
+from urllib.parse import unquote, urlparse
 
 import gi
 
@@ -32,6 +36,7 @@ class Probe:
     def __init__(self, app):
         self.app = app
         self.level3_held = set()
+        self.file_manager = None  # {"selection": [paths], "folder": path} while acting as one
         self.stdin_buf = b""
         display = Gdk.Display.get_default()
         self.clipboard = display.get_clipboard()
@@ -124,6 +129,12 @@ class Probe:
             mods.append("altgr")
         # code: the hardware keycode, evdev's plus 8 on x11 and wayland alike
         emit({"key": name, "char": chr(uc) if uc else "", "code": keycode, "pressed": pressed, "mods": mods})
+        if pressed and self.file_manager and mods == ["control"]:
+            if name == "c":
+                self.copy_files(self.file_manager["selection"], "fm_copied")
+            elif name == "v":
+                self.clipboard.read_async(["x-special/gnome-copied-files", "text/uri-list"], GLib.PRIORITY_DEFAULT, None,
+                                          self.on_fm_paste)
         return pressed  # swallow presses so GTK keybindings do not act on them
 
     # ---- stdin commands ----
@@ -163,10 +174,10 @@ class Probe:
             self.clipboard.set_content(Gdk.ContentProvider.new_for_bytes("image/png", GLib.Bytes.new(data)))
             emit({"copied_png": True})
         elif "copy_files" in cmd:
-            # as Nautilus copies: a GdkFileList, which GTK offers as text/uri-list and x-special/gnome-copied-files
-            files = Gdk.FileList.new_from_array([Gio.File.new_for_path(p) for p in cmd["copy_files"]])
-            self.clipboard.set_content(Gdk.ContentProvider.new_for_value(GObject.Value(Gdk.FileList, files)))
-            emit({"copied_files": cmd["copy_files"]})
+            self.copy_files(cmd["copy_files"], "copied_files")
+        elif "file_manager" in cmd:
+            self.file_manager = cmd["file_manager"]
+            emit({"file_manager": self.file_manager is not None})
         elif "paste_files" in cmd:
             # as Nautilus pastes: the clipboard read as a GdkFileList, through GTK's own deserializers
             self.clipboard.read_value_async(Gdk.FileList, GLib.PRIORITY_DEFAULT, None, self.on_files)
@@ -199,6 +210,58 @@ class Probe:
             self.app.quit()
         else:
             raise ValueError(f"unknown command: {sorted(cmd)}")
+
+    def copy_files(self, paths, reply_key):
+        # as Nautilus copies: a GdkFileList, which GTK offers as text/uri-list and x-special/gnome-copied-files
+        files = Gdk.FileList.new_from_array([Gio.File.new_for_path(p) for p in paths])
+        self.clipboard.set_content(Gdk.ContentProvider.new_for_value(GObject.Value(Gdk.FileList, files)))
+        emit({reply_key: paths})
+
+    # ---- the file manager's paste: the clipboard's bytes read whole, never blocking the main loop ----
+
+    def on_fm_paste(self, cb, result):
+        try:
+            stream, mime = cb.read_finish(result)
+        except GLib.Error as e:
+            emit({"fm_pasted": None, "why": e.message})
+            return
+        chunks = []
+
+        def more(s, res):
+            try:
+                data = s.read_bytes_finish(res).get_data()
+            except GLib.Error as e:
+                emit({"fm_pasted": None, "why": e.message})
+                return
+            if data:
+                chunks.append(data)
+                s.read_bytes_async(65536, GLib.PRIORITY_DEFAULT, None, more)
+            else:
+                self.fm_paste(mime, b"".join(chunks).decode())
+
+        stream.read_bytes_async(65536, GLib.PRIORITY_DEFAULT, None, more)
+
+    def fm_paste(self, mime, text):
+        lines = [line for line in text.replace("\r\n", "\n").split("\n") if line and not line.startswith("#")]
+        cut = mime == "x-special/gnome-copied-files" and lines[:1] == ["cut"]
+        if mime == "x-special/gnome-copied-files":
+            lines = lines[1:]
+        folder = self.file_manager["folder"]
+        pasted, skipped = [], []
+        for uri in lines:
+            path = unquote(urlparse(uri).path)
+            into = os.path.join(folder, os.path.basename(path))
+            if os.path.lexists(into):  # a name taken: its dialog dismissed, as a user who keeps the original
+                skipped.append(os.path.basename(path))
+                continue
+            if cut:
+                shutil.move(path, into)
+            elif os.path.isdir(path):
+                shutil.copytree(path, into, symlinks=True)
+            else:
+                shutil.copy2(path, into)
+            pasted.append(os.path.basename(path))
+        emit({"fm_pasted": pasted, "cut": cut, "skipped": skipped})
 
     def show_again(self):
         # answered once mapped again, so the next test's click finds the probe in place

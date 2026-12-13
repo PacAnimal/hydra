@@ -117,11 +117,32 @@ internal sealed class PortalClipboard : IAsyncDisposable, IPortalClipboard
     }
 
     // The selection as mimeType, read to EOF; null when it runs past maxBytes. The pipe is polled in short slices so a
-    // source that never writes or never closes ends at the timeout instead of holding a thread in read().
+    // source that never writes or never closes ends at the timeout instead of holding a thread in read(); a portal that
+    // never answers SelectionRead ends there too, the pipe it hands over later closed unread
     public async Task<byte[]?> Read(string mimeType, int maxBytes, TimeSpan timeout, CancellationToken cancel)
     {
-        using var handle = await SelectionRead(mimeType);
-        return await Task.Run(() => ReadToEnd(handle, maxBytes, DateTime.UtcNow + timeout, cancel), cancel);
+        var deadline = DateTime.UtcNow + timeout;
+        using var handle = await HandedOver(SelectionRead(mimeType), mimeType, timeout, cancel);
+        return await Task.Run(() => ReadToEnd(handle, maxBytes, deadline, cancel), cancel);
+    }
+
+    // the pipe SelectionRead hands over, within timeout; one handed over later is closed unread, a late failure observed
+    internal static async Task<SafeHandle> HandedOver(Task<SafeHandle> asked, string mimeType, TimeSpan timeout, CancellationToken cancel)
+    {
+        try
+        {
+            return await asked.WaitAsync(timeout, cancel);
+        }
+        catch (Exception e) when (e is TimeoutException or OperationCanceledException)
+        {
+            _ = asked.ContinueWith(t =>
+            {
+                if (t.IsCompletedSuccessfully) t.Result.Dispose();
+                else _ = t.Exception;
+            }, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
+            if (e is OperationCanceledException) throw;
+            throw new TimeoutException($"The portal did not hand over the clipboard's {mimeType} in time", e);
+        }
     }
 
     private static byte[]? ReadToEnd(SafeHandle handle, int maxBytes, DateTime deadline, CancellationToken cancel)

@@ -16,11 +16,47 @@ internal enum ShortcutPress
 // clipboard (BorrowableClipboard). Only with the cursor home: during a visit a master's grab takes what it types
 internal interface IShortcutInjector
 {
-    // Ctrl+key, once a master's user lets go of the hotkey's chord. landed, when given, says (bounding its own wait)
-    // whether the press did what it should; if not it is pressed once more, as a keyboard just made may drop its first
-    // keys (mutter 50). Give it only for a shortcut safe to repeat, or with a check that cannot miss: a second Ctrl+V
-    // pastes twice
+    // the keys to press with, once a master's user lets go of the hotkey's chord, disposed after; a borrow opens them
+    // in its turn (BorrowableClipboard.Borrow), as a Wayland master's keyboard may serve the clipboard it lends
+    Task<IShortcutKeys> Open(CancellationToken cancel);
+}
+
+internal interface IShortcutKeys : IAsyncDisposable
+{
+    // why there are no keys to press with, null when there are: a borrow lends nothing to keys refused
+    ShortcutPress? Refused => null;
+
+    // the clipboard to borrow in place of the run's while the keys are open, null for the run's: a GNOME or KDE master
+    // at home, whose InputCapture session has the clipboard only during a visit, borrows its keyboard session's
+    ILinuxClipboard? Clipboard => null;
+
+    // Ctrl+key. landed, when given, says (bounding its own wait) whether the press did what it should; if not it is
+    // pressed once more, as a keyboard just made may drop its first keys (mutter 50). Give it only for a shortcut safe to
+    // repeat, or with a check that cannot miss: a second Ctrl+V pastes twice
     Task<ShortcutPress> PressControl(char key, Func<CancellationToken, Task<bool>>? landed, CancellationToken cancel);
+}
+
+// keys that could not be had: every press reports why
+internal sealed class RefusedKeys(ShortcutPress why) : IShortcutKeys
+{
+    public ShortcutPress? Refused => why;
+
+    public async Task<ShortcutPress> PressControl(char key, Func<CancellationToken, Task<bool>>? landed, CancellationToken cancel)
+    {
+        await Task.CompletedTask;
+        return why;
+    }
+
+    public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+}
+
+// keys that need nothing opened: each press is press, landed as ShortcutLanding sees it
+internal sealed class PressingKeys(Func<char, bool> press) : IShortcutKeys
+{
+    public Task<ShortcutPress> PressControl(char key, Func<CancellationToken, Task<bool>>? landed, CancellationToken cancel) =>
+        ShortcutLanding.Press(() => press(key), landed, cancel);
+
+    public ValueTask DisposeAsync() => ValueTask.CompletedTask;
 }
 
 // waits for the user's keys to be let go of, asking held every Poll, at most Bound

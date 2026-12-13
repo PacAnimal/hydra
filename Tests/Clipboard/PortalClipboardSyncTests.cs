@@ -667,6 +667,33 @@ public class PortalClipboardSyncTests
         }
     }
 
+    // a paste or copy hotkey asks whether the portal serves the run's clipboard, once it is known: a connect that falls
+    // back to wl-clipboard does not
+    [Test]
+    public async Task PortalServes_OnceConnected_ButNotOnTheFallback()
+    {
+        await using var portal = new PortalClipboardSync(_ => Task.FromResult<IPortalClipboard?>(new FakePortalClipboard()), () => new NullClipboardSync(),
+            _time, NullLogger.Instance);
+        await using var fallback = new PortalClipboardSync(_ => Task.FromResult<IPortalClipboard?>(null), () => new NullClipboardSync(), _time,
+            NullLogger.Instance);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(portal.PortalServes(), Is.True);
+            Assert.That(fallback.PortalServes(), Is.False, "on wl-clipboard");
+        }
+    }
+
+    // a portal not answering in time may yet serve the clipboard, so it is taken for one
+    [Test]
+    public async Task PortalServes_WhileItCannotBeToldYet()
+    {
+        await using var connecting = new PortalClipboardSync(_ => new TaskCompletionSource<IPortalClipboard?>().Task, () => new NullClipboardSync(), _time,
+            NullLogger.Instance, connectWait: TimeSpan.Zero);
+
+        Assert.That(connecting.PortalServes(), Is.True);
+    }
+
     [Test]
     public void ChangeCount_DoesNotMove_WhenTheOwnerGoes()
     {

@@ -321,7 +321,8 @@ if (config != null)
                 WaylandDesktop.IsHyprland && !profile.ReadKeyboardsForHotkeys));
             services.AddSingleton<IWindowFocus, NullWindowFocus>();
             services.AddSingleton<IShortcutInjector>(sp => new WaylandShortcutInjector(sp.GetRequiredService<IWaylandSession>(),
-                ((WaylandInputHandler)sp.GetRequiredService<IPlatformInput>()).HomeKeysHeld, sp.GetRequiredService<IOsdNotification>(),
+                ((WaylandInputHandler)sp.GetRequiredService<IPlatformInput>()).HomeKeysHeld,
+                sp.GetService<PortalClipboardSync>() is { } portal ? portal.PortalServes : () => false, sp.GetRequiredService<IOsdNotification>(),
                 sp.GetRequiredService<ILogger<WaylandShortcutInjector>>(), TimeProvider.System));
         }
         else if (OperatingSystem.IsLinux())
@@ -461,13 +462,10 @@ if (config != null)
         {
             services.AddSingleton(sp => LinuxTransferDialog.Create(sp.GetRequiredService<ILoggerFactory>(), wayland, hasXDisplay));
             services.AddSingleton(sp => LinuxOsd.Create(sp, wayland, hasXDisplay, profile.Mode));
-            // a master's portal sets the clipboard only during a capture, so it takes no paste at home; guarded again, as
-            // the platform analyzer does not follow the branch into a lambda
+            // guarded again, as the platform analyzer does not follow the branch into a lambda
             services.AddSingleton<IDropTargetResolver>(sp => OperatingSystem.IsLinux() && sp.GetService<BorrowableClipboard>() is { } clipboard && sp.GetService<IShortcutInjector>() is { } injector
                 ? new LinuxDropTargetResolver(clipboard, injector, sp.GetRequiredService<IOsdNotification>(),
-                    // a master presses with the cursor home, as during a visit its grab takes the keys
-                    profile.Mode == Mode.Master ? () => !sp.GetRequiredService<IPlatformInput>().IsOnVirtualScreen : () => true,
-                    profile.Mode == Mode.Master && sp.GetService<PortalClipboardSync>() is { } portal ? portal.PortalServes : () => false,
+                    PasteReady(sp, profile.Mode),
                     LinuxDropTargetResolver.DefaultStagingRoot(), TimeProvider.System, sp.GetRequiredService<ILogger<LinuxDropTargetResolver>>())
                 : new NullDropTargetResolver());
         }
@@ -546,6 +544,15 @@ if (HydraConfig.HasScreenCountConditions(profiles))
 
 app.Run();
 processLock?.Dispose();
+
+// when a Linux paste's Ctrl+V reaches the app: a master's cursor home (during a visit its grab takes the keys) and no
+// transfer panel up, which on Wayland has the keyboard
+static Func<bool> PasteReady(IServiceProvider sp, Mode mode)
+{
+    var input = mode == Mode.Master ? sp.GetRequiredService<IPlatformInput>() : null;
+    var panel = sp.GetRequiredService<IFileTransferDialog>() as LinuxTransferDialog;
+    return () => input is not { IsOnVirtualScreen: true } && panel is not { Showing: true };
+}
 
 // creates the platform-specific network detector for use before DI is set up
 static async Task<INetworkDetector> CreateDetector(MacNetworkState? macNetworkState, MacShieldProcess? macShield, IServiceCollection logServices)

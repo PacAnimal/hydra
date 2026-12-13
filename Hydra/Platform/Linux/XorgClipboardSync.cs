@@ -414,7 +414,8 @@ public sealed class XorgClipboardSync : ILinuxClipboard, IDisposable
                 _wroteAt = _counter.Own(_window);
             }
         }
-        _ = NativeMethods.XFlush(_display);
+        // synced, not flushed: once the write returns, another client (a file manager pasting it) sees Hydra as the owner
+        _ = NativeMethods.XSync(_display, false);
     }
 
     public void Dispose()

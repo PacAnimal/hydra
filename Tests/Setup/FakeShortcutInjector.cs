@@ -5,7 +5,8 @@ namespace Tests.Setup;
 
 // a desktop's Ctrl shortcuts: each press runs OnPress (what the app with the keyboard does with it), retried as the real
 // injectors retry one that did not land, the landing check driven on the fake clock when there is one; Outcome, when
-// set, is reported without pressing
+// set, refuses the keys as the real injectors do (RefusedKeys). Clipboard, when set, is the keys' own clipboard, lent in
+// place of the run's
 internal sealed class FakeShortcutInjector(FakeTimeProvider? time = null) : IShortcutInjector
 {
     private static readonly TimeSpan Step = TimeSpan.FromMilliseconds(15);
@@ -13,16 +14,37 @@ internal sealed class FakeShortcutInjector(FakeTimeProvider? time = null) : ISho
     public List<char> Pressed { get; } = [];
     public Action<char>? OnPress { get; set; }
     public ShortcutPress? Outcome { get; set; }
+    public ILinuxClipboard? Clipboard { get; set; }
+    // keys opened, and those closed again
+    public int Opened { get; private set; }
+    public int Closed { get; private set; }
 
-    public async Task<ShortcutPress> PressControl(char key, Func<CancellationToken, Task<bool>>? landed, CancellationToken cancel)
+    public async Task<IShortcutKeys> Open(CancellationToken cancel)
     {
-        if (Outcome is { } outcome) return outcome;
-        return await ShortcutLanding.Press(() =>
+        await Task.CompletedTask;
+        Opened++;
+        return Outcome is { } outcome ? new RefusedKeys(outcome) : new Keys(this);
+    }
+
+    private sealed class Keys(FakeShortcutInjector injector) : IShortcutKeys
+    {
+        public ILinuxClipboard? Clipboard => injector.Clipboard;
+
+        public async Task<ShortcutPress> PressControl(char key, Func<CancellationToken, Task<bool>>? landed, CancellationToken cancel)
         {
-            Pressed.Add(key);
-            OnPress?.Invoke(key);
-            return true;
-        }, landed == null ? null : check => Drive(landed(check)), cancel);
+            return await ShortcutLanding.Press(() =>
+            {
+                injector.Pressed.Add(key);
+                injector.OnPress?.Invoke(key);
+                return true;
+            }, landed == null ? null : check => injector.Drive(landed(check)), cancel);
+        }
+
+        public ValueTask DisposeAsync()
+        {
+            injector.Closed++;
+            return ValueTask.CompletedTask;
+        }
     }
 
     // the clock stepped until the check answers

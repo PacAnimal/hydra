@@ -4,12 +4,13 @@ using Microsoft.Extensions.Logging;
 
 namespace Hydra.Platform.Linux.Wayland;
 
-// a Wayland master's at home: a keyboard opened for the press (IWaylandSession.OpenKeyboard) and closed after it, so no
-// remote control session stands while unused, typing the shortcut's key as a slave's would (WaylandInjection.Plan),
+// a Wayland master's at home: a keyboard opened for the borrow (IWaylandSession.OpenKeyboard) and closed after it, so
+// no remote control session stands while unused, typing the shortcut's key as a slave's would (WaylandInjection.Plan),
 // once keysHeld says the user lets go of the hotkey's chord. A refused keyboard is shown (DeniedOsd) and asked for
-// again at the next press
-internal sealed class WaylandShortcutInjector(IWaylandSession session, Func<bool> keysHeld, IOsdNotification osd, ILogger log, TimeProvider time)
-    : IShortcutInjector
+// again at the next press. runOnPortal says the run's clipboard is the portal's, which at home a GNOME or KDE master
+// may not touch: keys then come only with their session's clipboard, else none
+internal sealed class WaylandShortcutInjector(IWaylandSession session, Func<bool> keysHeld, Func<bool> runOnPortal, IOsdNotification osd, ILogger log,
+    TimeProvider time) : IShortcutInjector
 {
     internal const string DeniedOsd = "Keyboard Access Denied";
 
@@ -17,9 +18,9 @@ internal sealed class WaylandShortcutInjector(IWaylandSession session, Func<bool
     // moments, and nothing on the wire says when they are over; landed catches a press it still drops
     internal static readonly TimeSpan Settle = TimeSpan.FromMilliseconds(250);
 
-    public async Task<ShortcutPress> PressControl(char key, Func<CancellationToken, Task<bool>>? landed, CancellationToken cancel)
+    public async Task<IShortcutKeys> Open(CancellationToken cancel)
     {
-        if (!await KeysUp.Wait(keysHeld, time, cancel)) return ShortcutPress.KeysHeld;
+        if (!await KeysUp.Wait(keysHeld, time, cancel)) return new RefusedKeys(ShortcutPress.KeysHeld);
         HomeKeyboard? keyboard;
         try
         {
@@ -27,12 +28,28 @@ internal sealed class WaylandShortcutInjector(IWaylandSession session, Func<bool
         }
         catch (PortalDeniedException e)
         {
-            if (log.IsEnabled(LogLevel.Warning)) log.LogWarning("The keyboard to press Ctrl+{Key} with was refused: {Error}", key, e.Message);
+            if (log.IsEnabled(LogLevel.Warning)) log.LogWarning("The keyboard to press shortcuts with was refused: {Error}", e.Message);
             osd.Show(DeniedOsd);
-            return ShortcutPress.Denied;
+            return new RefusedKeys(ShortcutPress.Denied);
         }
-        if (keyboard == null) return ShortcutPress.Unavailable;
-        await using (keyboard)
+        if (keyboard == null) return new RefusedKeys(ShortcutPress.Unavailable);
+        if (keyboard.Clipboard == null && runOnPortal())
+        {
+            await keyboard.DisposeAsync();
+            log.LogWarning("The keyboard to press shortcuts with came without the clipboard, which the desktop serves Hydra at home only through it");
+            return new RefusedKeys(ShortcutPress.Unavailable);
+        }
+        var clipboard = keyboard.Clipboard is { } portal
+            ? new PortalClipboardSync(_ => Task.FromResult<IPortalClipboard?>(portal), () => new NullClipboardSync(), time, log)
+            : null;
+        return new Keys(keyboard, clipboard, time);
+    }
+
+    private sealed class Keys(HomeKeyboard keyboard, PortalClipboardSync? clipboard, TimeProvider time) : IShortcutKeys
+    {
+        public ILinuxClipboard? Clipboard => clipboard;
+
+        public async Task<ShortcutPress> PressControl(char key, Func<CancellationToken, Task<bool>>? landed, CancellationToken cancel)
         {
             var device = keyboard.Device;
             if (device.Keymap is not { } text) return ShortcutPress.Unavailable;
@@ -43,6 +60,18 @@ internal sealed class WaylandShortcutInjector(IWaylandSession session, Func<bool
             if (plan == null || WaylandInjection.SpecialKeyCode(keymap, SpecialKey.Control_L) is not { } control) return ShortcutPress.Unavailable;
             await Task.Delay(Settle, time, cancel);
             return await ShortcutLanding.Press(() => Press(device, control, plan), landed, cancel);
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            try
+            {
+                if (clipboard != null) await clipboard.DisposeAsync();
+            }
+            finally
+            {
+                await keyboard.DisposeAsync();
+            }
         }
     }
 

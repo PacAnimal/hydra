@@ -154,7 +154,8 @@ internal sealed class WaylandSession : IWaylandSession
         }
     }
 
-    // a keyboard-only RemoteDesktop session on the capture's bus and its EIS sender, once its keyboard resumes
+    // a keyboard-only RemoteDesktop session on the capture's bus, with the clipboard an InputCapture session lends only
+    // its visits, and its EIS sender, once its keyboard resumes
     private async Task<HomeKeyboard?> RemoteKeyboard(MasterLive live, CancellationToken cancel)
     {
         if (!await live.Bus.Has(RemoteDesktopPortal.Interface))
@@ -163,7 +164,7 @@ internal sealed class WaylandSession : IWaylandSession
                 _log.LogInformation("The desktop portal has no RemoteDesktop and the compositor no virtual keyboard: Hydra cannot press shortcuts here");
             return null;
         }
-        var remote = await RemoteDesktopPortal.Start(live.Bus, (await LoadTokens(cancel)).Keys, wantClipboard: false, _log, cancel, keyboardOnly: true);
+        var remote = await StartRemote(live.Bus, (await LoadTokens(cancel)).Keys, cancel, keyboardOnly: true);
         EiContext? ei = null;
         try
         {
@@ -171,7 +172,7 @@ internal sealed class WaylandSession : IWaylandSession
             using (var eis = await remote.ConnectToEis()) ei = EiContext.Sender(eis, EiName, _log);
             await KeyboardResumed(ei, cancel);
             var device = new EiInjectionDevice(ei);
-            return new HomeKeyboard(device, [device, ei], remote);
+            return new HomeKeyboard(device, [device, ei], remote) { Clipboard = remote.ClipboardEnabled ? new PortalClipboard(live.Bus, remote.Session, _log) : null };
         }
         catch
         {
@@ -294,12 +295,12 @@ internal sealed class WaylandSession : IWaylandSession
     }
 
     // RemoteDesktop's session, retried as StartCapture's
-    private async Task<RemoteDesktopPortal> StartRemote(PortalBus bus, string? token, CancellationToken cancel)
+    private async Task<RemoteDesktopPortal> StartRemote(PortalBus bus, string? token, CancellationToken cancel, bool keyboardOnly = false)
     {
-        var remote = await RemoteDesktopPortal.Start(bus, token, wantClipboard: true, _log, cancel);
+        var remote = await RemoteDesktopPortal.Start(bus, token, wantClipboard: true, _log, cancel, keyboardOnly);
         if (!RetryForClipboard(token, remote.ClipboardSupported, remote.ClipboardEnabled, "remote desktop")) return remote;
         await remote.DisposeAsync();
-        return await RemoteDesktopPortal.Start(bus, null, wantClipboard: true, _log, cancel);
+        return await RemoteDesktopPortal.Start(bus, null, wantClipboard: true, _log, cancel, keyboardOnly);
     }
 
     private bool RetryForClipboard(string? token, bool supported, bool enabled, string what)

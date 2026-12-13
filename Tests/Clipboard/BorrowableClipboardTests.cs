@@ -70,6 +70,16 @@ public class BorrowableClipboardTests
 
     private string ServedText => Encoding.UTF8.GetString(_os.Served["text/plain;charset=utf-8"]);
 
+    // writes files on the keys' own clipboard, as a GNOME or KDE master's paste at home does
+    private Task<bool> LendTheKeys(FakeShortcutInjector keys, Action? meanwhile = null) =>
+        _clipboard.Borrow(keys, async (_, os) =>
+        {
+            await Task.CompletedTask;
+            var wrote = os.WriteFiles(Paths, cut: false);
+            meanwhile?.Invoke();
+            return wrote;
+        }, (os, _) => os.CanUseEchoFallback(), _ => false, CancellationToken.None);
+
     [Test]
     public async Task AnotherClientsCopy_IsPutBack_AndTheSyncSawNothing()
     {
@@ -393,6 +403,168 @@ public class BorrowableClipboardTests
             Assert.That(ServedText, Is.EqualTo("mine"));
             Unchanged(before);
         }
+    }
+
+    // the run's clipboard is neither read nor put back: what the keys' clipboard served goes with it, and the sync sees
+    // one copy, as it would of the file manager's
+    [Test]
+    public async Task TheKeysOwnClipboard_IsLent_AndTheRunsIsNeitherReadNorPutBack()
+    {
+        _os.Copy("mine");
+        var before = Look();
+        var offersTaken = 0;
+        _os.DuringTakeOffer = () => offersTaken++;
+        var theirs = new FakeLinuxClipboard();
+        var keys = new FakeShortcutInjector { Clipboard = theirs };
+
+        await LendTheKeys(keys, () =>
+        {
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(ReadOrNull(), Is.Null, "the run's clipboard is unknown while lent, as it was never read");
+                Assert.That(_clipboard.HasFileClipboard(), Is.False);
+                Assert.That(keys.Closed, Is.Zero, "the keys stay open through the borrow");
+            }
+        });
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(theirs.Writes, Is.EqualTo(["files"]), "the keys' clipboard took the files, and nothing put back there");
+            Assert.That(_os.Writes, Is.Empty, "the run's clipboard is left as it is");
+            Assert.That(offersTaken, Is.Zero, "nor its offer read");
+            Assert.That(_os.PassedOver, Is.Empty);
+            Assert.That(_clipboard.ChangeCount(), Is.EqualTo(before.Count + 1), "one copy, as a file manager's would be");
+            Assert.That(keys.Closed, Is.EqualTo(1));
+        }
+    }
+
+    // keys refused touch nothing: the run's clipboard is neither read, written nor put back, and the borrow answers the
+    // refusal's result
+    [Test]
+    public async Task RefusedKeys_AreLentNothing()
+    {
+        _os.Copy("mine");
+        var before = Look();
+        var offersTaken = 0;
+        _os.DuringTakeOffer = () => offersTaken++;
+        var lent = false;
+
+        var result = await _clipboard.Borrow(new RefusingKeys(), async (_, _) =>
+        {
+            await Task.CompletedTask;
+            lent = true;
+            return ShortcutPress.Pressed;
+        }, (_, _) => true, why => why, CancellationToken.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.EqualTo(ShortcutPress.Unavailable));
+            Assert.That(lent, Is.False);
+            Assert.That(_os.Writes, Is.Empty);
+            Assert.That(offersTaken, Is.Zero);
+            Assert.That(_os.PassedOver, Is.Empty);
+        }
+        Unchanged(before, "after a refused borrow");
+    }
+
+    private sealed class RefusingKeys : IShortcutInjector
+    {
+        public async Task<IShortcutKeys> Open(CancellationToken cancel)
+        {
+            await Task.CompletedTask;
+            return new RefusedKeys(ShortcutPress.Unavailable);
+        }
+    }
+
+    // a peer's write deferred while the keys' clipboard was lent still lands on the run's
+    [Test]
+    public async Task APeersWriteWhileTheKeysClipboardIsLent_LandsOnTheRunsAfterIt()
+    {
+        _os.Copy("mine");
+        var keys = new FakeShortcutInjector { Clipboard = new FakeLinuxClipboard() };
+
+        await LendTheKeys(keys, () => _clipboard.SetClipboard(new ClipboardSnapshot("from peer", null, null)));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_os.Writes, Is.EqualTo(["text:from peer"]));
+            Assert.That(ServedText, Is.EqualTo("from peer"));
+        }
+    }
+
+    // a borrow's keys are opened in its turn, so a second borrow opens none while the first's stand
+    [Test]
+    public async Task KeysAreOpenedInTheBorrowsTurn_NeverTwoAtOnce()
+    {
+        _os.Copy("mine");
+        var keys = new FakeShortcutInjector();
+        var held = new TaskCompletionSource();
+        var firstIn = new TaskCompletionSource();
+
+        var first = _clipboard.Borrow(keys, async (_, os) =>
+        {
+            os.WriteFiles(Paths, cut: false);
+            firstIn.SetResult();
+            await held.Task;
+            return true;
+        }, (os, _) => os.CanUseEchoFallback(), _ => false, CancellationToken.None);
+        await firstIn.Task;
+        var second = LendTheKeys(keys);
+
+        Assert.That(keys.Opened, Is.EqualTo(1), "the second's keys wait for the first's borrow");
+        held.SetResult();
+        await Task.WhenAll(first, second).WaitAsync(TestBound.Bound);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(keys.Opened, Is.EqualTo(2));
+            Assert.That(keys.Closed, Is.EqualTo(2));
+        }
+    }
+
+    // keys that come on the thread that completed their open (a portal bus's read loop) are never borrowed on it: the
+    // borrow's synchronous clipboard calls would wait on that very thread
+    [Test]
+    public async Task ABorrow_NeverRunsOnTheThreadThatOpenedItsKeys()
+    {
+        // started with no context, as its callers run on the pool, so nothing but the borrow moves it off the thread
+        var opened = new TaskCompletionSource<IShortcutKeys>();
+        var keys = await new FakeShortcutInjector().Open(CancellationToken.None);
+        int? openedOn = null, borrowedOn = null;
+        Task<bool> borrowing;
+        var context = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(null);
+        try
+        {
+            borrowing = _clipboard.Borrow(new HandedKeys(opened.Task), async (_, _) =>
+            {
+                await Task.CompletedTask;
+                borrowedOn = Environment.CurrentManagedThreadId;
+                return true;
+            }, (_, _) => true, _ => false, CancellationToken.None);
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(context);
+        }
+
+        // completed inline, as Tmds.DBus completes a reply on its read loop
+        var loop = new Thread(() =>
+        {
+            openedOn = Environment.CurrentManagedThreadId;
+            opened.SetResult(keys);
+        });
+        loop.Start();
+        loop.Join();
+        await borrowing.WaitAsync(TestBound.Bound);
+
+        Assert.That(borrowedOn, Is.Not.EqualTo(openedOn));
+    }
+
+    // keys handed over when the test says
+    private sealed class HandedKeys(Task<IShortcutKeys> keys) : IShortcutInjector
+    {
+        public async Task<IShortcutKeys> Open(CancellationToken cancel) => await keys;
     }
 
     [Test]

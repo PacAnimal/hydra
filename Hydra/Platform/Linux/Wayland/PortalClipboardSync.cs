@@ -200,8 +200,9 @@ internal sealed class PortalClipboardSync : ILinuxClipboard, IPullObserver, ICap
 
     public long? FileFetches() => Resolve(wait: false) is { Fallback: { } fallback } ? (fallback as ILinuxClipboard)?.FileFetches() : Interlocked.Read(ref _fileFetches);
 
-    // the portal serves the clipboard, not wl-clipboard in its place: on a master's session it sets it only during a capture
-    internal bool PortalServes() => Resolve(wait: false) is { Portal: not null };
+    // the portal serves the clipboard, not wl-clipboard in its place, waiting for the connect; one still unknown after
+    // that may yet be the portal, so it counts as one. on a master's session it sets the clipboard only during a capture
+    internal bool PortalServes() => Resolve(wait: true) is not { Fallback: not null };
 
     public bool CanUseEchoFallback()
     {

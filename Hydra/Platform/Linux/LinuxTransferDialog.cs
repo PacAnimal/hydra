@@ -37,6 +37,13 @@ internal sealed class LinuxTransferDialog : IFileTransferDialog, IDisposable
     private ITransferPanelWindow? _window;
     private bool _unavailable;
 
+    // drawn, by the dialog thread; asked for, by the model's
+    private volatile bool _shown;
+    private volatile bool _wanted;
+
+    // the panel is on screen or on its way: on Wayland it has the keyboard, so a paste's Ctrl+V waits for it to go
+    internal bool Showing => _wanted || _shown;
+
     public event Action? CancelRequested
     {
         add => _model.CancelRequested += value;
@@ -49,7 +56,11 @@ internal sealed class LinuxTransferDialog : IFileTransferDialog, IDisposable
         _log = log;
         _open = open;
         _model = new TransferPanelModel(time);
-        _model.Changed += view => Post(() => Apply(view));
+        _model.Changed += view =>
+        {
+            _wanted = view != null;
+            Post(() => Apply(view));
+        };
         _thread = new Thread(Run) { IsBackground = true, Name = "HydraTransferPanel" };
         _thread.Start();
     }
@@ -85,6 +96,14 @@ internal sealed class LinuxTransferDialog : IFileTransferDialog, IDisposable
         if (_thread.Join(TimeSpan.FromSeconds(2))) _work.Dispose();
     }
 
+    // completes once the dialog's thread has done everything posted before it; for tests
+    internal Task Drained()
+    {
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Post(() => done.TrySetResult());
+        return done.Task;
+    }
+
     private void Post(Action action)
     {
         try { _work.Add(action); }
@@ -118,10 +137,15 @@ internal sealed class LinuxTransferDialog : IFileTransferDialog, IDisposable
         if (view == null)
         {
             if (_window != null) Step(_window.Hide);
+            _shown = false;
             return;
         }
         if (_window == null && !Open()) return;
-        Step(() => _window!.Show(view));
+        Step(() =>
+        {
+            _window!.Show(view);
+            _shown = true;
+        });
     }
 
     private bool Open()
@@ -155,6 +179,7 @@ internal sealed class LinuxTransferDialog : IFileTransferDialog, IDisposable
     {
         var window = _window;
         _window = null;
+        _shown = false;
         try { window?.Dispose(); }
         catch (Exception ex) { _log.LogDebug(ex, "The file transfer panel could not close"); }
     }
