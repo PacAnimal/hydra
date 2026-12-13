@@ -9,6 +9,11 @@ public interface IDropTargetResolver
     // moves extracted files from tempDir into destDir, handling conflicts per-platform.
     // on Windows this shows the shell's native conflict dialog; on other platforms files are auto-renamed.
     void MoveToDestination(string tempDir, string destDir);
+
+    // a destination GetPasteDirectory gave whose transfer ended before MoveToDestination
+    void Discard(string destDir)
+    {
+    }
 }
 
 public sealed class NullDropTargetResolver : IDropTargetResolver

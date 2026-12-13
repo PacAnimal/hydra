@@ -740,6 +740,7 @@ public sealed class FileTransferService : IDisposable
             }
 
             _dropTargetResolver.MoveToDestination(receiver.TempDir!, receiver.DestFolder!);
+            receiver.Delivered = true;
             CleanupReceiver(receiver);
             _dialog.ShowCompleted();
             if (_log.IsEnabled(LogLevel.Information))
@@ -788,7 +789,12 @@ public sealed class FileTransferService : IDisposable
         var extractor = new TarGzExtractor(tempDir, name => { if (OwnsReceive(newReceiver)) _dialog.SetCurrentFile(name); }, cts.Token);
         lock (_lock)
         {
-            if (_receiver != newReceiver) { extractor.Dispose(); return; }
+            if (_receiver != newReceiver)
+            {
+                extractor.Dispose();
+                _dropTargetResolver.Discard(destFolder);
+                return;
+            }
             var recv = _receiver!;
             recv.Extractor = extractor;
             recv.TempDir = tempDir;
@@ -803,7 +809,7 @@ public sealed class FileTransferService : IDisposable
         }
     }
 
-    private static void CleanupReceiver(ReceiverTransfer receiver, bool fromWatchdog = false)
+    private void CleanupReceiver(ReceiverTransfer receiver, bool fromWatchdog = false)
     {
         if (receiver.Watchdog is { } watchdog)
         {
@@ -816,6 +822,8 @@ public sealed class FileTransferService : IDisposable
         receiver.Dispose();
         if (receiver.TempDir != null)
             CleanupTempDir(receiver.TempDir);
+        if (receiver is { DestFolder: { } dest, Delivered: false })
+            _dropTargetResolver.Discard(dest);
     }
 
     private void SendAbort(IRelaySender relay, string host, string reason) =>
@@ -876,6 +884,8 @@ public sealed class FileTransferService : IDisposable
         public TarGzExtractor? Extractor { get; set; }
         public string? TempDir { get; set; }
         public string? DestFolder { get; set; }
+        // moved to DestFolder, which is then the resolver's
+        public bool Delivered { get; set; }
         public long TransferStart { get; set; }
         public ITimer? Watchdog { get; set; }
         public CancellationTokenSource Cts { get; } = new();

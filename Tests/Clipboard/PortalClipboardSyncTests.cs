@@ -475,6 +475,20 @@ public class PortalClipboardSyncTests
         }
     }
 
+    // a file manager pasting Hydra's files fetches a type it pastes from; KDE's cut marker and text are no paste
+    [Test]
+    public void EachPasteOfHydrasFiles_IsCounted()
+    {
+        _sync.WriteFiles(["/home/u/a.txt"], cut: true);
+        var before = _sync.FileFetches();
+
+        _portal.Transfer(FileClipboard.KdeCut, 1);
+        _portal.Transfer(FileClipboard.Gnome, 2);
+        _portal.Transfer(FileClipboard.UriList, 3);
+
+        Assert.That(_sync.FileFetches(), Is.EqualTo(before + 2));
+    }
+
     [Test]
     public void Transfer_IsAnsweredWithTheBytesOfThatFormat()
     {

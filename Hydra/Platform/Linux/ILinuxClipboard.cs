@@ -19,6 +19,9 @@ internal interface ILinuxClipboard : IClipboardSync
     // it took
     bool RestoreOffer(ClipboardOffer offer);
 
+    // how many times an app took Hydra's file write as files (a file manager's paste); null where Hydra cannot see it
+    long? FileFetches() => null;
+
     // what a borrow left on the clipboard is no copy of the user's: a clipboard that keeps text copies as the selection
     // (CopiedPrimary) never keeps it
     void PassOver()

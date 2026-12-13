@@ -44,6 +44,7 @@ public sealed class XorgClipboardSync : ILinuxClipboard, IDisposable
     private readonly Lock _dataLock = new();
     private ClipboardSnapshot? _ownedClipboard;
     private CopiedFiles? _ownedFiles;           // Hydra's file write, which _ownedClipboard is not then
+    private long _fileFetches;
     private Dictionary<nint, byte[]>? _ownedOffer; // a restored offer, by target, which neither of the others is then
     private string? _ownedPrimaryText;
     // CLIPBOARD's change counter: moved by each of Hydra's own writes and each other client's taking of it, an owner
@@ -231,6 +232,8 @@ public sealed class XorgClipboardSync : ILinuxClipboard, IDisposable
         });
         return true;
     }
+
+    public long? FileFetches() => Interlocked.Read(ref _fileFetches);
 
     // whether the clipboard holds files: Hydra's file write, or another client's file copy, never reading an image
     public bool HasFileClipboard() => ClipboardUtils.Known(() => OwnsFiles() || ReadFiles() != null);
@@ -568,7 +571,10 @@ public sealed class XorgClipboardSync : ILinuxClipboard, IDisposable
         if (offer != null) return offer.TryGetValue(target, out var served) ? ServeBytes(requestor, property, target, served) : nint.Zero;
 
         if (files != null && _fileAtoms.FirstOrDefault(file => file.Value == target).Key is { } type)
+        {
+            if (FileClipboard.Pasted(type)) Interlocked.Increment(ref _fileFetches);
             return ServeBytes(requestor, property, target, FileClipboard.Serve(type, files.Paths, files.Cut)!);
+        }
 
         if (target == _atomPasswordHint)
             return hinted ? ServeBytes(requestor, property, _atomPasswordHint, PasswordHintSecret) : nint.Zero;

@@ -786,6 +786,24 @@ public class FileTransferServiceTests
         Assert.That(_dialog.LastState, Is.EqualTo("error"));
     }
 
+    // a destination made for the transfer (Linux's staging) is let go of when the receive fails, never once delivered
+    [Test]
+    public async Task AFailedReceive_DiscardsItsDestination_ADeliveredOneDoesNot()
+    {
+        var destDir = Path.Combine(_tempRoot, "dest");
+        Directory.CreateDirectory(destDir);
+        var drop = new FakeDropTargetResolver(destDir);
+        using var service = new FileTransferService(_dialog, drop, NullLogger<FileTransferService>.Instance);
+
+        var (chunks, sha, totalSent) = await ComputeChunks(CreateTempFile("good.txt", "good"));
+        await SimulateTransfer(service, _relay, "master", "good.txt", chunks, totalSent, sha);
+        Assert.That(drop.Discarded, Is.Empty);
+
+        (chunks, _, totalSent) = await ComputeChunks(CreateTempFile("bad.txt", "bad"));
+        await SimulateTransfer(service, _relay, "master", "bad.txt", chunks, totalSent, new byte[32]);
+        Assert.That(drop.Discarded, Is.EqualTo([destDir]));
+    }
+
     // -- watchdog / timeout --
 
     [Test]

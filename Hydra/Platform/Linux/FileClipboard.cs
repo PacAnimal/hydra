@@ -21,6 +21,9 @@ internal static class FileClipboard
     // the types a file write offers, and nothing else, so a paste into a text field takes nothing
     internal static readonly string[] Offered = [Gnome, UriList, KdeCut];
 
+    // a type a file manager pastes files from; KDE's cut marker rides beside one
+    internal static bool Pasted(string type) => type is Gnome or UriList;
+
     // what GLib's g_filename_to_uri leaves unescaped in a path, besides letters and digits
     private const string Unescaped = "-._~!$&'()*+,;=:@/";
 

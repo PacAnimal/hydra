@@ -1,0 +1,167 @@
+using System.Text;
+using Hydra.Platform.Linux;
+using Tests.Setup;
+
+namespace Tests.FileTransfer;
+
+// the copy hotkey on Linux: the file manager's own Ctrl+C on a borrowed clipboard, read as files, the clipboard put back
+[TestFixture]
+public class LinuxFileSelectionDetectorTests
+{
+    private const string TextType = "text/plain;charset=utf-8";
+
+    private StartedTimers _time = null!;
+    private FakeLinuxClipboard _os = null!;
+    private FakeShortcutInjector _injector = null!;
+    private CapturingLog<LinuxFileSelectionDetector> _log = null!;
+    private LinuxFileSelectionDetector _detector = null!;
+    private CancellationTokenSource _cancel = null!;
+
+    [SetUp]
+    public void SetUp()
+    {
+        _cancel = new CancellationTokenSource();
+        Use(new FakeLinuxClipboard());
+    }
+
+    [TearDown]
+    public void TearDown() => _cancel.Dispose();
+
+    private void Use(FakeLinuxClipboard os)
+    {
+        _time = new StartedTimers();
+        _os = os;
+        _injector = new FakeShortcutInjector(_time);
+        _log = new CapturingLog<LinuxFileSelectionDetector>();
+        _detector = new LinuxFileSelectionDetector(new BorrowableClipboard(os, _log), _injector, _time, _log);
+    }
+
+    private string? ServedText => _os.Served.TryGetValue(TextType, out var text) ? Encoding.UTF8.GetString(text) : null;
+
+    [Test]
+    public void TheFileManagersCopy_IsTheSelection_AndTheClipboardIsPutBack()
+    {
+        _os.Copy("mine");
+        _injector.OnPress = _ => _os.CopyFiles("/home/u/a.txt", "/home/u/b");
+
+        var result = _detector.GetSelectedPaths(CancellationToken.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Paths, Is.EqualTo(["/home/u/a.txt", "/home/u/b"]));
+            Assert.That(result.FileManagerFocused, Is.True);
+            Assert.That(_injector.Pressed, Is.EqualTo(['c']), "one Ctrl+C, which landed");
+            Assert.That(ServedText, Is.EqualTo("mine"));
+        }
+    }
+
+    [Test]
+    public void WithoutACounter_TheFilesAreStillReadAndPutBack()
+    {
+        Use(new FakeLinuxClipboard(counter: false));
+        _os.Copy("mine");
+        _injector.OnPress = _ => _os.CopyFiles("/home/u/a.txt");
+
+        var result = _detector.GetSelectedPaths(CancellationToken.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Paths, Is.EqualTo(["/home/u/a.txt"]));
+            Assert.That(ServedText, Is.EqualTo("mine"));
+        }
+    }
+
+    // the files on the clipboard before are what was copied earlier, never what is selected now
+    [Test]
+    public void NothingLanding_IsNothingSelected_EvenWithFilesThereBefore()
+    {
+        _os.CopyFiles("/home/u/earlier.txt");
+
+        var result = _detector.GetSelectedPaths(CancellationToken.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Failed, Is.False);
+            Assert.That(result.FileManagerFocused, Is.True);
+            Assert.That(result.Paths, Is.Null);
+            Assert.That(_injector.Pressed, Is.EqualTo(['c', 'c']), "pressed again, as a keyboard just made may drop its first keys");
+            Assert.That(_os.Served, Does.ContainKey(FileClipboard.Gnome), "the earlier copy put back");
+        }
+    }
+
+    [Test]
+    public void ATextCopy_IsNothingSelected_AndTheClipboardIsPutBack()
+    {
+        _os.Copy("mine");
+        _injector.OnPress = _ => _os.Copy("a line from an editor");
+
+        var result = _detector.GetSelectedPaths(CancellationToken.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Failed, Is.False);
+            Assert.That(result.Paths, Is.Null);
+            Assert.That(_injector.Pressed, Is.EqualTo(['c']));
+            Assert.That(ServedText, Is.EqualTo("mine"));
+        }
+    }
+
+    // the source is never touched: the transfer copies, whatever the file manager marked
+    [Test]
+    public void ACut_IsACopy()
+    {
+        _injector.OnPress = _ => _os.CutFiles("/home/u/a.txt");
+
+        Assert.That(_detector.GetSelectedPaths(CancellationToken.None).Paths, Is.EqualTo(["/home/u/a.txt"]));
+    }
+
+    [Test]
+    public void FilesOnAnotherMachine_FailTheCopy_NamingTheScheme()
+    {
+        _injector.OnPress = _ => _os.CopyRemoteFiles("sftp");
+
+        var result = _detector.GetSelectedPaths(CancellationToken.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Failed, Is.True);
+            Assert.That(_log.Messages, Has.Some.Contains("sftp"));
+        }
+    }
+
+    // ShortcutPress by name, as it is internal
+    [TestCase(nameof(ShortcutPress.KeysHeld))]
+    [TestCase(nameof(ShortcutPress.Denied))]
+    [TestCase(nameof(ShortcutPress.Unavailable))]
+    public void APressThatCouldNotBeMade_FailsTheCopy_AndPutsTheClipboardBack(string outcome)
+    {
+        _os.Copy("mine");
+        _injector.Outcome = Enum.Parse<ShortcutPress>(outcome);
+
+        var result = _detector.GetSelectedPaths(CancellationToken.None);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result.Failed, Is.True);
+            Assert.That(ServedText, Is.EqualTo("mine"));
+        }
+    }
+
+    [Test]
+    public void AnUnreadableCopy_FailsTheCopy()
+    {
+        _injector.OnPress = _ => _os.BecomeUnreadable();
+
+        Assert.That(_detector.GetSelectedPaths(CancellationToken.None).Failed, Is.True);
+    }
+
+    [Test]
+    public void ACancelledQuery_Throws_AndPutsTheClipboardBack()
+    {
+        _os.Copy("mine");
+        _injector.OnPress = _ => _cancel.Cancel();
+
+        Assert.Throws<TaskCanceledException>(() => _detector.GetSelectedPaths(_cancel.Token));
+        Assert.That(ServedText, Is.EqualTo("mine"));
+    }
+}

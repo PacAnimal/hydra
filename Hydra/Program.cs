@@ -433,6 +433,11 @@ if (config != null)
         services.AddSingleton<IFileSelectionDetector, MacFileSelectionDetector>();
     else if (OperatingSystem.IsWindows())
         services.AddSingleton<IFileSelectionDetector, WindowsFileSelectionDetector>();
+    else if (OperatingSystem.IsLinux())
+        // the file manager's own Ctrl+C on a borrowed clipboard, wherever there is a clipboard and a keyboard to press it
+        services.AddSingleton<IFileSelectionDetector>(sp => sp.GetService<BorrowableClipboard>() is { } clipboard && sp.GetService<IShortcutInjector>() is { } injector
+            ? new LinuxFileSelectionDetector(clipboard, injector, TimeProvider.System, sp.GetRequiredService<ILogger<LinuxFileSelectionDetector>>())
+            : new NullFileSelectionDetector());
     else
         services.AddSingleton<IFileSelectionDetector, NullFileSelectionDetector>();
 
@@ -456,13 +461,22 @@ if (config != null)
         {
             services.AddSingleton(sp => LinuxTransferDialog.Create(sp.GetRequiredService<ILoggerFactory>(), wayland, hasXDisplay));
             services.AddSingleton(sp => LinuxOsd.Create(sp, wayland, hasXDisplay, profile.Mode));
+            // a master's portal sets the clipboard only during a capture, so it takes no paste at home; guarded again, as
+            // the platform analyzer does not follow the branch into a lambda
+            services.AddSingleton<IDropTargetResolver>(sp => OperatingSystem.IsLinux() && sp.GetService<BorrowableClipboard>() is { } clipboard && sp.GetService<IShortcutInjector>() is { } injector
+                ? new LinuxDropTargetResolver(clipboard, injector, sp.GetRequiredService<IOsdNotification>(),
+                    // a master presses with the cursor home, as during a visit its grab takes the keys
+                    profile.Mode == Mode.Master ? () => !sp.GetRequiredService<IPlatformInput>().IsOnVirtualScreen : () => true,
+                    profile.Mode == Mode.Master && sp.GetService<PortalClipboardSync>() is { } portal ? portal.PortalServes : () => false,
+                    LinuxDropTargetResolver.DefaultStagingRoot(), TimeProvider.System, sp.GetRequiredService<ILogger<LinuxDropTargetResolver>>())
+                : new NullDropTargetResolver());
         }
         else
         {
             services.AddSingleton<IFileTransferDialog, NullFileTransferDialog>();
             services.AddSingleton<IOsdNotification, NullOsdNotification>();
+            services.AddSingleton<IDropTargetResolver, NullDropTargetResolver>();
         }
-        services.AddSingleton<IDropTargetResolver, NullDropTargetResolver>();
     }
     services.AddSingleton<FileTransferService>();
 

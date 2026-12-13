@@ -1058,6 +1058,22 @@ public class XorgClipboardSyncTests
         }
     }
 
+    // a file manager pasting Hydra's files fetches a type it pastes from; the target list and KDE's cut marker are no paste
+    [Test]
+    public void FileWrite_CountsEachPasteOfItsFiles()
+    {
+        using var owner = new XorgClipboardSync();
+        owner.WriteFiles(["/tmp/a"], cut: true);
+        var before = owner.FileFetches();
+
+        _ = Targets();
+        _ = XclipRead(FileClipboard.KdeCut);
+        _ = XclipRead(FileClipboard.Gnome);
+        _ = XclipRead(FileClipboard.UriList);
+
+        Assert.That(owner.FileFetches(), Is.EqualTo(before + 2));
+    }
+
     [Test]
     public void FileWrite_IsHydrasOwn_AndReadsAsFiles()
     {

@@ -7,7 +7,7 @@ namespace Tests.Setup;
 // A Linux clipboard as its sync sees it: another client's copy (its read, its offer and its files) or Hydra's own
 // write, which reads as nothing (files as files) and serves what was written; a counter every copy and every write
 // moves, null when the platform keeps none
-internal sealed class FakeLinuxClipboard(bool counter = true) : ILinuxClipboard
+internal sealed class FakeLinuxClipboard(bool counter = true, bool fetches = true) : ILinuxClipboard
 {
     private const string TextType = "text/plain;charset=utf-8";
 
@@ -20,12 +20,15 @@ internal sealed class FakeLinuxClipboard(bool counter = true) : ILinuxClipboard
     private CopiedFiles? _files;
     private Dictionary<string, byte[]> _served = [];
     private CopiedFiles? _ownFiles;
+    private long _fileFetches;
 
     // every one of Hydra's writes, by kind
     public List<string> Writes { get; } = [];
     // how many writes there were at each pass-over
     public List<int> PassedOver { get; } = [];
     public string? Primary { get; private set; }
+    // the files Hydra last wrote
+    public CopiedFiles? FilesWritten { get; private set; }
     public bool RefusesRestore { get; set; }
     public bool RefusesWrites { get; set; }
     // runs inside each restore, before its write and after it, as a peer's write or a copy landing then
@@ -48,14 +51,29 @@ internal sealed class FakeLinuxClipboard(bool counter = true) : ILinuxClipboard
             new() { [TextType] = Encoding.UTF8.GetBytes(text), [WaylandMime.PasswordHint] = WaylandMime.Secret });
 
     // a file manager's copy, and the text it puts beside it
-    public void CopyFiles(params string[] paths)
+    public void CopyFiles(params string[] paths) => TakeFiles(new CopiedFiles(paths, false));
+
+    public void CutFiles(params string[] paths) => TakeFiles(new CopiedFiles(paths, true));
+
+    // a copy of files on another machine, as a URI of that scheme
+    public void CopyRemoteFiles(string scheme) => TakeFiles(new CopiedFiles([], false, scheme));
+
+    // a file manager pasting Hydra's files: what it gets, counted as a fetch
+    public CopiedFiles? PasteFiles()
+    {
+        if (!_owned || _ownFiles == null) return null;
+        _fileFetches++;
+        return _ownFiles;
+    }
+
+    private void TakeFiles(CopiedFiles files)
     {
         Take(ClipboardRead.Files, new()
         {
-            [FileClipboard.Gnome] = FileClipboard.GnomeBytes(paths, cut: false),
-            [TextType] = Encoding.UTF8.GetBytes(string.Join('\n', paths)),
+            [FileClipboard.Gnome] = FileClipboard.GnomeBytes(files.Paths, files.Cut),
+            [TextType] = Encoding.UTF8.GetBytes(string.Join('\n', files.Paths)),
         });
-        _files = new CopiedFiles(paths, false);
+        _files = files;
     }
 
     public void BecomeUnreadable()
@@ -98,11 +116,14 @@ internal sealed class FakeLinuxClipboard(bool counter = true) : ILinuxClipboard
 
     public long? WroteAt() => counter && _wroteAt >= 0 ? _wroteAt : null;
 
+    public long? FileFetches() => fetches ? _fileFetches : null;
+
     public CopiedFiles? ReadFiles() => _owned ? null : _unreadable ? throw new ClipboardUnreadableException("unreadable") : _files;
 
     public bool WriteFiles(IReadOnlyList<string> paths, bool cut)
     {
-        Own(new() { [FileClipboard.Gnome] = FileClipboard.GnomeBytes(paths, cut) }, new CopiedFiles(paths, cut));
+        FilesWritten = new CopiedFiles(paths, cut);
+        Own(new() { [FileClipboard.Gnome] = FileClipboard.GnomeBytes(paths, cut) }, FilesWritten);
         Writes.Add("files");
         return true;
     }

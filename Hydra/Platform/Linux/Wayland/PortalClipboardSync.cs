@@ -100,6 +100,7 @@ internal sealed class PortalClipboardSync : ILinuxClipboard, IPullObserver, ICap
     private Task _latestPull = Task.CompletedTask;
     // whether a transfer already waited the latest pull out: the ones after it serve at once
     private bool _pullWaitedOut;
+    private long _fileFetches;
 
     public PortalClipboardSync(IWaylandSession session, ILogger<PortalClipboardSync> log)
         : this(async cancel => await session.Clipboard(cancel), () => CreateFallback(log), TimeProvider.System, log)
@@ -196,6 +197,11 @@ internal sealed class PortalClipboardSync : ILinuxClipboard, IPullObserver, ICap
         { Portal: { } portal } => _primary.Write(null, leftAt => Offer(portal, FileServing(paths, cut), clear: false, leftAt)),
         _ => false,
     };
+
+    public long? FileFetches() => Resolve(wait: false) is { Fallback: { } fallback } ? (fallback as ILinuxClipboard)?.FileFetches() : Interlocked.Read(ref _fileFetches);
+
+    // the portal serves the clipboard, not wl-clipboard in its place: on a master's session it sets it only during a capture
+    internal bool PortalServes() => Resolve(wait: false) is { Portal: not null };
 
     public bool CanUseEchoFallback()
     {
@@ -862,6 +868,7 @@ internal sealed class PortalClipboardSync : ILinuxClipboard, IPullObserver, ICap
             // another client took the selection meanwhile: what the session served is no longer the clipboard
             data = ReferenceEquals(portal, _portal) && _owned ? _serving.GetValueOrDefault(mimeType) : null;
         }
+        if (data != null && FileClipboard.Pasted(mimeType)) Interlocked.Increment(ref _fileFetches);
         if (data != null) await portal.Write(serial, data);
         else await portal.SelectionWriteDone(serial, false);
     }
