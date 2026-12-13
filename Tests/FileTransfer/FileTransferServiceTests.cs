@@ -727,6 +727,51 @@ public class FileTransferServiceTests
         Assert.That(_dialog.LastState, Is.EqualTo("completed"));
     }
 
+    // received into a fresh folder only this user can reach, never a shared one another user could plant a link in first
+    [Test]
+    public async Task FullReceiveFlow_ExtractsIntoAFreshPrivateFolder_ClearingOnesLeftBehind()
+    {
+        var destDir = Path.Combine(_tempRoot, "dest");
+        Directory.CreateDirectory(destDir);
+        var drop = new FakeDropTargetResolver(destDir);
+        using var service = new FileTransferService(_dialog, drop, NullLogger<FileTransferService>.Instance);
+
+        var stale = LeftBehind(FileTransferService.StaleTransferAge + TimeSpan.FromMinutes(1));
+        var live = LeftBehind(FileTransferService.StaleTransferAge - TimeSpan.FromMinutes(1));
+
+        try
+        {
+            var (chunks, sha, totalSent) = await ComputeChunks(CreateTempFile("a.txt", "a"));
+            await SimulateTransfer(service, _relay, "master", "a.txt", chunks, totalSent, sha);
+            (chunks, sha, totalSent) = await ComputeChunks(CreateTempFile("b.txt", "b"));
+            await SimulateTransfer(service, _relay, "master", "b.txt", chunks, totalSent, sha);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(drop.Moved.Select(m => m.Path).Distinct().Count(), Is.EqualTo(2));
+                Assert.That(drop.Moved.Select(m => Path.GetDirectoryName(m.Path)), Has.All.EqualTo(Path.TrimEndingDirectorySeparator(Path.GetTempPath())));
+                if (!OperatingSystem.IsWindows())
+                    Assert.That(drop.Moved.Select(m => m.Mode), Has.All.EqualTo(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute));
+                Assert.That(drop.Moved.Select(m => m.Path), Has.None.Matches<string>(Directory.Exists), "each removed once moved out of");
+                Assert.That(Directory.Exists(stale), Is.False, "what a killed receive left is removed by the next");
+                Assert.That(Directory.Exists(live), Is.True, "one another receive may still be filling is kept");
+            }
+        }
+        finally
+        {
+            Directory.Delete(live, recursive: true);
+        }
+    }
+
+    // a receive's folder last written to some time ago
+    private static string LeftBehind(TimeSpan ago)
+    {
+        var dir = Directory.CreateTempSubdirectory("hydra-transfer-").FullName;
+        File.WriteAllText(Path.Combine(dir, "partial"), "part of a file");
+        Directory.SetLastWriteTimeUtc(dir, DateTime.UtcNow - ago);
+        return dir;
+    }
+
     [Test]
     public async Task FullReceiveFlow_HashMismatch_ShowsError()
     {

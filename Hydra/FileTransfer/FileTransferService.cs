@@ -670,6 +670,7 @@ public sealed class FileTransferService : IDisposable
         var (paths, names, totalBytes, startTimestamp) = prepared;
         var cancel = claim.Token;
         long totalSent = 0;
+        var skipped = 0;
         try
         {
             // a send cancelled before it began must not open a stream its abort has already closed
@@ -690,7 +691,15 @@ public sealed class FileTransferService : IDisposable
             }, name =>
             {
                 if (OwnsSendSlot(claim)) _dialog.SetCurrentFile(name);
-            }, cancel);
+            }, cancel, (entry, why) =>
+            {
+                skipped++;
+                if (_log.IsEnabled(LogLevel.Debug))
+                    _log.LogDebug(LogEvents.FilePaths, "Not sent: {Entry} ({Why})", entry, why);
+            });
+
+            if (skipped > 0 && _log.IsEnabled(LogLevel.Information))
+                _log.LogInformation("Not sent: {Count} {Entries} that are links, special files or unreadable", skipped, Pluralize.Of(skipped, "entry", "entries"));
 
             relay.Send(targetHost, MessageKind.FileTransferDone, new FileTransferDoneMessage(totalSent, sha));
             if (_log.IsEnabled(LogLevel.Information))
@@ -773,7 +782,6 @@ public sealed class FileTransferService : IDisposable
         lock (_lock) { existing = _receiver; _receiver = newReceiver; }
         if (existing != null) CleanupReceiver(existing);
         var tempDir = TransferTempDir();
-        CleanupTempDir(tempDir);
         var cts = newReceiver.Cts;
         cts.Token.Register(() => CleanupTempDir(tempDir));
 
@@ -825,7 +833,21 @@ public sealed class FileTransferService : IDisposable
         catch { /* best effort */ }
     }
 
-    private static string TransferTempDir() => Path.Combine(Path.GetTempPath(), "hydra", "transfer");
+    private const string TransferTempPrefix = "hydra-transfer-";
+
+    // one untouched this long is what a receive killed midway left, never one another Hydra of this user is filling
+    internal static readonly TimeSpan StaleTransferAge = TimeSpan.FromDays(1);
+
+    // a fresh folder only this user can reach (0700 on Unix), never a shared path another user could plant a link at.
+    // stale ones are removed first; links, and folders this user cannot remove (another user's, in a shared /tmp), stay
+    private string TransferTempDir()
+    {
+        var staleBefore = _clock.GetUtcNow().UtcDateTime - StaleTransferAge;
+        foreach (var old in new DirectoryInfo(Path.GetTempPath()).EnumerateDirectories(TransferTempPrefix + "*"))
+            if (old.LinkTarget == null && old.LastWriteTimeUtc < staleBefore)
+                CleanupTempDir(old.FullName);
+        return Directory.CreateTempSubdirectory(TransferTempPrefix).FullName;
+    }
 
     public void Dispose()
     {

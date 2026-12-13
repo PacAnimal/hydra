@@ -1,9 +1,10 @@
 using System.Formats.Tar;
 using System.IO.Compression;
 using System.IO.Pipelines;
+using System.Runtime.Versioning;
 using System.Security.Cryptography;
-using Cathedral.Exceptions;
 using Cathedral.Utils;
+using Microsoft.Win32.SafeHandles;
 
 namespace Hydra.FileTransfer;
 
@@ -13,7 +14,7 @@ public sealed class TarGzExtractor : IDisposable
 {
     private const int ExtractTaskDisposalWaitMs = 2000; // how long to wait for extract loop to exit before disposing _sha
 
-    private readonly string _tempDir;
+    private readonly ArchiveNames _names;
     private readonly Action<string> _onFileStart;
     private readonly Pipe _pipe = new();
     private readonly Task _extractTask;
@@ -30,9 +31,9 @@ public sealed class TarGzExtractor : IDisposable
 
     public TarGzExtractor(string tempDir, Action<string> onFileStart, CancellationToken cancel)
     {
-        _tempDir = tempDir;
         _onFileStart = onFileStart;
         Directory.CreateDirectory(tempDir);
+        _names = ArchiveNames.ForThisPlatform(tempDir);
         _extractTask = ExtractLoop(cancel);
     }
 
@@ -76,9 +77,7 @@ public sealed class TarGzExtractor : IDisposable
             while ((entry = await tar.GetNextEntryAsync(copyData: false, cancel)) != null)
             {
                 cancel.ThrowIfCancellationRequested();
-                string destPath;
-                try { destPath = SafePath.ResolveForRoot(_tempDir, entry.Name); }
-                catch (Exception e) when (e is PathTraversalException or IllegalPathException) { continue; } // skip entry
+                if (_names.Resolve(entry.Name) is not { } destPath) continue;
 
                 switch (entry.EntryType)
                 {
@@ -89,7 +88,7 @@ public sealed class TarGzExtractor : IDisposable
                     case TarEntryType.V7RegularFile:
                         Directory.CreateDirectory(Path.GetDirectoryName(destPath)!);
                         _onFileStart(Path.GetFileName(destPath));
-                        await ExtractFileEntry(destPath, entry.DataStream, buf, cancel);
+                        await ExtractFileEntry(destPath, entry, buf, cancel);
                         break;
                     case TarEntryType.SymbolicLink:
                     case TarEntryType.HardLink:
@@ -105,16 +104,28 @@ public sealed class TarGzExtractor : IDisposable
     }
 
     // streams a tar entry's data to disk, incrementing _bytesExtracted per read so progress is smooth
-    private async Task ExtractFileEntry(string destPath, Stream? dataStream, byte[] buf, CancellationToken cancel)
+    private async Task ExtractFileEntry(string destPath, TarEntry entry, byte[] buf, CancellationToken cancel)
     {
         await using var dst = File.Open(destPath, FileMode.Create, FileAccess.Write, FileShare.None);
-        if (dataStream == null) return;
+        if (!OperatingSystem.IsWindows()) GrantExecute(dst.SafeFileHandle, entry.Mode);
+        if (entry.DataStream is not { } dataStream) return;
         int read;
         while ((read = await dataStream.ReadAsync(buf, cancel)) > 0)
         {
             await dst.WriteAsync(buf.AsMemory(0, read), cancel);
             Interlocked.Add(ref _bytesExtracted, read);
         }
+    }
+
+    // a file the sender could execute is executable here too, by whoever the umask lets read it; no other bit crosses
+    [UnsupportedOSPlatform("windows")]
+    private static void GrantExecute(SafeFileHandle file, UnixFileMode sent)
+    {
+        const UnixFileMode execute = UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute;
+        var mode = File.GetUnixFileMode(file);
+        var readable = (UnixFileMode)((int)(mode & (UnixFileMode.UserRead | UnixFileMode.GroupRead | UnixFileMode.OtherRead)) >> 2);
+        if ((sent & execute & readable) is var granted && granted != 0)
+            File.SetUnixFileMode(file, mode | granted);
     }
 
     public void Dispose()

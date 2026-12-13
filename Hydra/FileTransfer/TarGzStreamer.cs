@@ -10,36 +10,18 @@ public static class TarGzStreamer
     // same ordered connection used by keyboard and mouse input. FileTransferService awaits each send.
     public static readonly int ChunkSize = 256 * 1024;
     public const int ProgressBufferSize = 256 * 1024; // shared by sender (ByteCountingStream) and receiver (ExtractFileEntry)
+    private const int EndOfArchiveBytes = 2 * 512; // two zero records
 
-    // estimates total uncompressed bytes across all files and directories
-    public static long ComputeTotalBytes(List<string> paths)
-    {
-        long total = 0;
-        foreach (var path in paths)
-        {
-            if (Directory.Exists(path))
-            {
-                foreach (var file in Directory.EnumerateFiles(path, "*", SearchOption.AllDirectories))
-                {
-                    try { total += new FileInfo(file).Length; }
-                    catch (IOException) { /* skip inaccessible */ }
-                    catch (UnauthorizedAccessException) { /* skip inaccessible */ }
-                }
-            }
-            else if (File.Exists(path))
-            {
-                try { total += new FileInfo(path).Length; }
-                catch (IOException) { /* skip inaccessible */ }
-                catch (UnauthorizedAccessException) { /* skip inaccessible */ }
-            }
-        }
-        return total;
-    }
+    // total uncompressed bytes of every regular file a transfer of paths sends
+    public static long ComputeTotalBytes(List<string> paths) =>
+        SourceTree.Walk(paths).Where(e => !e.IsDirectory).Sum(e => e.Status.Size);
 
     // creates a tar.gz stream from paths, calls onChunk for each bounded chunk of compressed output.
     // onChunk receives (compressedData, sequenceNumber, uncompressedBytesWrittenSoFar).
-    // returns SHA-256 hash of all compressed bytes (same data the receiver will hash).
-    public static async Task<byte[]> Compress(List<string> paths, Func<byte[], int, long, ValueTask> onChunk, Action<string> onFileStart, CancellationToken cancel)
+    // returns SHA-256 hash of all compressed bytes (same data the receiver will hash). what is not sent (a link, a FIFO,
+    // a file gone or unreadable) is named to onSkipped with why.
+    public static async Task<byte[]> Compress(List<string> paths, Func<byte[], int, long, ValueTask> onChunk, Action<string> onFileStart, CancellationToken cancel,
+        Action<string, string>? onSkipped = null)
     {
         var progress = new StreamProgress();
         await using var chunker = new ChunkingWriteStream(ChunkSize, data => onChunk(data, progress.Sequence++, progress.UncompressedWritten));
@@ -50,17 +32,21 @@ public static class TarGzStreamer
             // before each write so onChunk (which fires inside gzip.WriteAsync) reads current bytes.
             await using var counter = new ByteCountingStream(gzip, n => progress.UncompressedWritten = n);
             await using var tar = new TarWriter(counter, TarEntryFormat.Gnu, leaveOpen: true);
-            foreach (var path in paths)
+            var empty = true;
+            foreach (var entry in SourceTree.Walk(paths, onSkipped))
             {
                 cancel.ThrowIfCancellationRequested();
-                if (Directory.Exists(path))
-                    await AddDirectory(tar, path, onFileStart, cancel);
-                else if (File.Exists(path))
+                if (entry.IsDirectory)
+                    await tar.WriteEntryAsync(new GnuTarEntry(TarEntryType.Directory, entry.EntryName), cancel);
+                else
                 {
-                    onFileStart(Path.GetFileName(path));
-                    await AddFile(tar, path, Path.GetFileName(path), cancel);
+                    onFileStart(entry.Name);
+                    if (!await AddFile(tar, entry, onSkipped, cancel)) continue;
                 }
+                empty = false;
             }
+            // TarWriter ends only an archive it wrote entries to, and a reader takes one with no end as truncated
+            if (empty) await counter.WriteAsync(new byte[EndOfArchiveBytes], cancel);
             // dispose tar first to flush trailing blocks into gzip
         }
         // gzip is now disposed — all compressed bytes have been written to chunker
@@ -78,55 +64,29 @@ public static class TarGzStreamer
         public long UncompressedWritten { get; set; }
     }
 
-    private static async Task AddDirectory(TarWriter tar, string dirPath, Action<string> onFileStart, CancellationToken cancel)
+    // owns the file's stream, so a write that throws (a cancelled transfer, most commonly) cannot leak it: TarWriter's own
+    // string-path overload disposes its stream only after a write that returned, and a leaked handle blocks deleting the
+    // file on Windows. false when the file could not be opened, and so was skipped
+    private static async Task<bool> AddFile(TarWriter tar, SourceEntry file, Action<string, string>? onSkipped, CancellationToken cancel)
     {
-        var parent = Path.GetDirectoryName(dirPath) ?? dirPath;
-
-        // add the root dir entry itself so empty folders are preserved in the archive
-        var rootEntry = Path.GetRelativePath(parent, dirPath).Replace('\\', '/') + "/";
-        await tar.WriteEntryAsync(new GnuTarEntry(TarEntryType.Directory, rootEntry), cancel);
-
-        // enumerate all subdirectories so empty ones get explicit entries in the archive
-        foreach (var dir in Directory.EnumerateDirectories(dirPath, "*", SearchOption.AllDirectories))
+        FileStream stream;
+        try { stream = file.OpenRead(); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            cancel.ThrowIfCancellationRequested();
-            var entryName = Path.GetRelativePath(parent, dir).Replace('\\', '/') + "/";
-            await tar.WriteEntryAsync(new GnuTarEntry(TarEntryType.Directory, entryName), cancel);
+            onSkipped?.Invoke(file.EntryName, e.Message);
+            return false;
         }
-
-        foreach (var file in Directory.EnumerateFiles(dirPath, "*", SearchOption.AllDirectories))
+        await using (stream)
         {
-            cancel.ThrowIfCancellationRequested();
-            var entryName = Path.GetRelativePath(parent, file).Replace('\\', '/');
-            onFileStart(Path.GetFileName(file));
-            await AddFile(tar, file, entryName, cancel);
-        }
-    }
-
-    // TarWriter's own string-path overload opens its FileStream internally and only disposes it AFTER
-    // WriteEntryAsync returns successfully — if that write throws (a cancelled transfer, most commonly),
-    // the stream leaks. Windows locks are strict enough that a leaked read handle blocks deleting the
-    // file afterward; POSIX tolerates it silently. Own the stream ourselves so a cancelled write can't
-    // leak it, regardless of how the write completes.
-    private static async Task AddFile(TarWriter tar, string filePath, string entryName, CancellationToken cancel)
-    {
-        FileStream? stream = null;
-        try
-        {
-            stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 1, FileOptions.Asynchronous);
-            var entry = new GnuTarEntry(TarEntryType.RegularFile, entryName)
+            var entry = new GnuTarEntry(TarEntryType.RegularFile, file.EntryName)
             {
                 DataStream = stream,
-                ModificationTime = new DateTimeOffset(File.GetLastWriteTimeUtc(filePath), TimeSpan.Zero),
+                ModificationTime = new DateTimeOffset(file.Status.LastWriteTimeUtc, TimeSpan.Zero),
             };
+            if (file.Mode is { } mode) entry.Mode = mode;
             await tar.WriteEntryAsync(entry, cancel);
         }
-        catch (IOException) { /* skip inaccessible */ }
-        catch (UnauthorizedAccessException) { /* skip inaccessible */ }
-        finally
-        {
-            if (stream != null) await stream.DisposeAsync();
-        }
+        return true;
     }
 
     // write-only stream that buffers incoming bytes into ProgressBufferSize chunks and reports the
