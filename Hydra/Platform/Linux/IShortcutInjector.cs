@@ -1,0 +1,55 @@
+namespace Hydra.Platform.Linux;
+
+// how a shortcut's press went: Pressed (sent, or queued on a slave, and landed if asked), NotLanded (pressed twice,
+// never landed), KeysHeld (the user held a key past KeysUp.Bound), Denied (the user refused the keyboard; asked again
+// next time), Unavailable (no keyboard to press it with)
+internal enum ShortcutPress
+{
+    Pressed,
+    NotLanded,
+    KeysHeld,
+    Denied,
+    Unavailable,
+}
+
+// presses a Ctrl shortcut on this desktop as if typed here: a file manager's Ctrl+C or Ctrl+V while Hydra borrows the
+// clipboard (BorrowableClipboard). Only with the cursor home: during a visit a master's grab takes what it types
+internal interface IShortcutInjector
+{
+    // Ctrl+key, once a master's user lets go of the hotkey's chord. landed, when given, says (bounding its own wait)
+    // whether the press did what it should; if not it is pressed once more, as a keyboard just made may drop its first
+    // keys (mutter 50). Give it only for a shortcut safe to repeat, or with a check that cannot miss: a second Ctrl+V
+    // pastes twice
+    Task<ShortcutPress> PressControl(char key, Func<CancellationToken, Task<bool>>? landed, CancellationToken cancel);
+}
+
+// waits for the user's keys to be let go of, asking held every Poll, at most Bound
+internal static class KeysUp
+{
+    internal static readonly TimeSpan Bound = TimeSpan.FromSeconds(3);
+    internal static readonly TimeSpan Poll = TimeSpan.FromMilliseconds(15);
+
+    // whether they were let go of in time
+    internal static async Task<bool> Wait(Func<bool> held, TimeProvider time, CancellationToken cancel)
+    {
+        var until = time.GetUtcNow() + Bound;
+        while (held())
+        {
+            if (time.GetUtcNow() >= until) return false;
+            await Task.Delay(Poll, time, cancel);
+        }
+        return true;
+    }
+}
+
+internal static class ShortcutLanding
+{
+    // press, then once more unless landed says it took; press says whether it was sent
+    internal static async Task<ShortcutPress> Press(Func<bool> press, Func<CancellationToken, Task<bool>>? landed, CancellationToken cancel)
+    {
+        if (!press()) return ShortcutPress.Unavailable;
+        if (landed == null || await landed(cancel)) return ShortcutPress.Pressed;
+        if (!press()) return ShortcutPress.Unavailable;
+        return await landed(cancel) ? ShortcutPress.Pressed : ShortcutPress.NotLanded;
+    }
+}

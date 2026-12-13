@@ -9,7 +9,8 @@ namespace Hydra.Platform.Linux.Wayland;
 internal sealed class RemoteDesktopPortal : IAsyncDisposable
 {
     internal const string Interface = "org.freedesktop.portal.RemoteDesktop";
-    private const uint DeviceTypes = 1 | 2;   // KEYBOARD | POINTER
+    private const uint KeyboardType = 1;
+    private const uint PointerType = 2;
 
     private readonly PortalBus _bus;
     private SessionWatch? _watch;
@@ -27,7 +28,9 @@ internal sealed class RemoteDesktopPortal : IAsyncDisposable
 
     internal event Action? Closed;
 
-    internal static async Task<RemoteDesktopPortal> Start(PortalBus bus, string? restoreToken, bool wantClipboard, ILogger log, CancellationToken cancel)
+    // keyboardOnly: a keyboard alone, for a master's shortcuts at home
+    internal static async Task<RemoteDesktopPortal> Start(PortalBus bus, string? restoreToken, bool wantClipboard, ILogger log, CancellationToken cancel,
+        bool keyboardOnly = false)
     {
         var sessionToken = bus.NextToken();
         var created = await bus.Request(token => bus.Message(PortalBus.DesktopPath, Interface, "CreateSession", "a{sv}", (ref MessageWriter writer) =>
@@ -40,7 +43,7 @@ internal sealed class RemoteDesktopPortal : IAsyncDisposable
         try
         {
             portal._watch = await bus.WatchSession(portal.Session, () => portal.Closed?.Invoke());
-            await portal.StartSession(restoreToken, wantClipboard, log, cancel);
+            await portal.StartSession(restoreToken, wantClipboard, keyboardOnly ? KeyboardType : KeyboardType | PointerType, log, cancel);
             return portal;
         }
         catch
@@ -50,14 +53,14 @@ internal sealed class RemoteDesktopPortal : IAsyncDisposable
         }
     }
 
-    private async Task StartSession(string? restoreToken, bool wantClipboard, ILogger log, CancellationToken cancel)
+    private async Task StartSession(string? restoreToken, bool wantClipboard, uint deviceTypes, ILogger log, CancellationToken cancel)
     {
         var selected = await _bus.Request(token =>
         {
             var options = new Dictionary<string, VariantValue>
             {
                 ["handle_token"] = token,
-                ["types"] = DeviceTypes,
+                ["types"] = deviceTypes,
                 ["persist_mode"] = PortalBus.PersistUntilRevoked,
             };
             if (restoreToken != null) options["restore_token"] = restoreToken;

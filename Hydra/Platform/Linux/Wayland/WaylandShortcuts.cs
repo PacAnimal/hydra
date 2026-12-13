@@ -180,6 +180,8 @@ internal sealed class HeldChords
         return ups;
     }
 
+    internal bool Any => _held.Count > 0;
+
     private HashSet<uint> Down() => [.. _held.SelectMany(h => h.Keys.Downs)];
 
     private sealed record Held(string Id, ChordKeys Keys);

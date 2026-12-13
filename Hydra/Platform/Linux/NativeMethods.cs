@@ -28,6 +28,8 @@ internal static partial class NativeMethods
     internal const int PropertyNewValue = 0;
     internal const int PropertyDelete = 1;
     internal const nint AnyPropertyType = 0;
+    internal const nint KeyPressMask = 1 << 0;
+    internal const nint KeyReleaseMask = 1 << 1;
     internal const nint PropertyChangeMask = 1 << 22; // 0x400000
 
     // -- built-in atoms (no XInternAtom needed) --

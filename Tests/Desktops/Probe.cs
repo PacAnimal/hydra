@@ -30,9 +30,13 @@ public sealed class Probe : IAsyncDisposable
         e.ValueKind == JsonValueKind.Object && e.TryGetProperty(key, out _);
 
     // the next line matching, skipping those before it
-    public async Task<JsonElement> WaitFor(Func<JsonElement, bool> match)
+    public async Task<JsonElement> WaitFor(Func<JsonElement, bool> match) =>
+        await Next(match, Bound) ?? throw new TimeoutException($"probe line not seen; last lines:\n{string.Join('\n', Recent())}");
+
+    // the next line matching within bound, skipping those before it; null when none comes
+    public async Task<JsonElement?> Next(Func<JsonElement, bool> match, TimeSpan bound)
     {
-        using var cts = new CancellationTokenSource(Bound);
+        using var cts = new CancellationTokenSource(bound);
         try
         {
             while (true)
@@ -44,7 +48,7 @@ public sealed class Probe : IAsyncDisposable
         }
         catch (Exception e) when (e is OperationCanceledException or ChannelClosedException)
         {
-            throw new TimeoutException($"probe line not seen; last lines:\n{string.Join('\n', Recent())}", e);
+            return null;
         }
     }
 

@@ -320,11 +320,15 @@ if (config != null)
                 WaylandDesktop.IsHyprland && profile.ReadKeyboardsForHotkeys ? new EvdevKeySource(sp.GetRequiredService<ILogger<EvdevInputHandler>>()) : null,
                 WaylandDesktop.IsHyprland && !profile.ReadKeyboardsForHotkeys));
             services.AddSingleton<IWindowFocus, NullWindowFocus>();
+            services.AddSingleton<IShortcutInjector>(sp => new WaylandShortcutInjector(sp.GetRequiredService<IWaylandSession>(),
+                ((WaylandInputHandler)sp.GetRequiredService<IPlatformInput>()).HomeKeysHeld, sp.GetRequiredService<IOsdNotification>(),
+                sp.GetRequiredService<ILogger<WaylandShortcutInjector>>(), TimeProvider.System));
         }
         else if (OperatingSystem.IsLinux())
         {
             services.AddSingleton<IPlatformInput, XorgInputHandler>();
             services.AddSingleton<IWindowFocus, XorgWindowFocus>();
+            services.AddSingleton<IShortcutInjector>(_ => new XorgShortcutInjector(TimeProvider.System));
         }
         else
             throw new PlatformNotSupportedException($"Unsupported OS: {Environment.OSVersion}");
@@ -350,11 +354,13 @@ if (config != null)
         {
             services.AddCoalescedOutput<WaylandOutputHandler>();
             services.AddSingleton<IWindowFocus, NullWindowFocus>();
+            services.AddSingleton<IShortcutInjector, OutputShortcutInjector>();
         }
         else if (OperatingSystem.IsLinux())
         {
             services.AddCoalescedOutput<XorgOutputHandler>();
             services.AddSingleton<IWindowFocus, XorgWindowFocus>();
+            services.AddSingleton<IShortcutInjector, OutputShortcutInjector>();
         }
         else
             throw new PlatformNotSupportedException($"Unsupported OS: {Environment.OSVersion}");

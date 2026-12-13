@@ -44,6 +44,7 @@ KIC = "org.kde.KWin.EIS.InputCapture"
 KRD = "org.kde.KWin.EIS.RemoteDesktop"
 
 COMPOSITOR = os.environ.get("HYDRATEST_COMPOSITOR")
+DENY_REMOTE_DESKTOP = "hydratest-deny-remote-desktop"
 MUTTER = COMPOSITOR == "mutter"
 BUS = Gio.bus_get_sync(Gio.BusType.SESSION)
 
@@ -599,6 +600,9 @@ class Backend:
 
     def RemoteDesktop_Start(self, handle, session_handle, app_id, parent_window, options):
         s = self.sessions[session_handle]
+        # a test refuses the dialog while this file exists, as a user cancelling it does
+        if os.path.exists(os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), DENY_REMOTE_DESKTOP)):
+            return GLib.Variant("(ua{sv})", (1, {}))
         if MUTTER:
             call(MRD, s.path, MRD + ".Session", "Start")
             if s.clipboard:

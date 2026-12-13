@@ -14,6 +14,8 @@ internal sealed class WaylandSession : IWaylandSession
 {
     internal const string AppId = "org.cathedral.Hydra";
     private const string EiName = "Hydra";
+    // how long the keyboard's RemoteDesktop session may take to resume its keyboard once the user granted it
+    private static readonly TimeSpan KeyboardWait = TimeSpan.FromSeconds(5);
     private const string InputCaptureInterface = "org.freedesktop.portal.InputCapture";
 
     private readonly Mode _mode;
@@ -21,6 +23,7 @@ internal sealed class WaylandSession : IWaylandSession
     private readonly ILogger _log;
     private readonly Lock _lock = new();
     private readonly CancellationTokenSource _disposing = new();
+    private readonly SemaphoreSlim _tokensGate = new(1, 1);
     private readonly CancellationToken _stop;
     private readonly SharedStart<Live> _starting;
     private Live? _current;
@@ -96,6 +99,113 @@ internal sealed class WaylandSession : IWaylandSession
         return live.FreshZones ?? await ReadZones(live, cancel);
     }
 
+    public async Task<HomeKeyboard?> OpenKeyboard(CancellationToken cancel)
+    {
+        RequireMode(Mode.Master);
+        MasterLive live;
+        try
+        {
+            live = await Master(cancel);
+        }
+        catch (PortalDeniedException e)
+        {
+            // the capture refused, not the keyboard
+            throw new PortalException(e.Message, e);
+        }
+        try
+        {
+            return VirtualKeyboard() ?? await RemoteKeyboard(live, cancel);
+        }
+        catch (Exception e) when (e is not (OperationCanceledException or PortalDeniedException))
+        {
+            if (_log.IsEnabled(LogLevel.Warning)) _log.LogWarning("Opening a keyboard to press shortcuts with failed: {Error}", e.Message);
+            return null;
+        }
+    }
+
+    // the wlroots virtual keyboard on a connection of its own, typing on the compositor's keymap
+    private HomeKeyboard? VirtualKeyboard()
+    {
+        WaylandClient client;
+        try
+        {
+            client = WaylandClient.Connect(_log);
+        }
+        catch (InvalidOperationException e)
+        {
+            if (_log.IsEnabled(LogLevel.Debug)) _log.LogDebug("Cannot reach the Wayland compositor for a virtual keyboard: {Error}", e.Message);
+            return null;
+        }
+        try
+        {
+            if (!VirtualInput.IsSupported(client))
+            {
+                client.Dispose();
+                return null;
+            }
+            var outputs = new WaylandOutputs(client, _log);
+            var device = new VirtualInjectionDevice(client, outputs, CompositorKeymap(client));
+            return new HomeKeyboard(device, [device, outputs, client]);
+        }
+        catch
+        {
+            client.Dispose();
+            throw;
+        }
+    }
+
+    // a keyboard-only RemoteDesktop session on the capture's bus and its EIS sender, once its keyboard resumes
+    private async Task<HomeKeyboard?> RemoteKeyboard(MasterLive live, CancellationToken cancel)
+    {
+        if (!await live.Bus.Has(RemoteDesktopPortal.Interface))
+        {
+            if (_log.IsEnabled(LogLevel.Information))
+                _log.LogInformation("The desktop portal has no RemoteDesktop and the compositor no virtual keyboard: Hydra cannot press shortcuts here");
+            return null;
+        }
+        var remote = await RemoteDesktopPortal.Start(live.Bus, (await LoadTokens(cancel)).Keys, wantClipboard: false, _log, cancel, keyboardOnly: true);
+        EiContext? ei = null;
+        try
+        {
+            await UpdateTokens(t => t with { Keys = remote.RestoreToken }, cancel);
+            using (var eis = await remote.ConnectToEis()) ei = EiContext.Sender(eis, EiName, _log);
+            await KeyboardResumed(ei, cancel);
+            var device = new EiInjectionDevice(ei);
+            return new HomeKeyboard(device, [device, ei], remote);
+        }
+        catch
+        {
+            ei?.Dispose();
+            await remote.DisposeAsync();
+            throw;
+        }
+    }
+
+    private static async Task KeyboardResumed(EiContext ei, CancellationToken cancel)
+    {
+        var resumed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void Check(EiDevice _)
+        {
+            if (ei.Keyboard is { IsResumed: true }) resumed.TrySetResult();
+        }
+        ei.DeviceAdded += Check;
+        ei.DeviceResumed += Check;
+        try
+        {
+            if (ei.Keyboard is { IsResumed: true }) return;
+            await resumed.Task.WaitAsync(KeyboardWait, cancel);
+        }
+        catch (TimeoutException)
+        {
+            throw new PortalException($"The remote desktop session's keyboard did not resume within {KeyboardWait.TotalSeconds:0} s");
+        }
+        finally
+        {
+            ei.DeviceAdded -= Check;
+            ei.DeviceResumed -= Check;
+        }
+    }
+
     private void RequireMode(Mode mode)
     {
         if (_mode != mode) throw new InvalidOperationException($"The Wayland session of a {_mode} has no {mode} side");
@@ -129,7 +239,7 @@ internal sealed class WaylandSession : IWaylandSession
                 await RequireInputCapture(bus);
                 var master = new MasterLive(bus, await StartCapture(bus, tokens.Master, cancel), OutputNames.Open(_log));
                 live = master;
-                await StartMaster(master, tokens, cancel);
+                await StartMaster(master, cancel);
             }
             else if (await ChooseInjection(bus) is { } wayland)
             {
@@ -141,7 +251,7 @@ internal sealed class WaylandSession : IWaylandSession
             {
                 var slave = new EisSlaveLive(bus, await StartRemote(bus, tokens.Slave, cancel), OutputNames.Open(_log));
                 live = slave;
-                await StartRemoteDesktop(slave, tokens, cancel);
+                await StartRemoteDesktop(slave, cancel);
             }
 
             lock (_lock)
@@ -202,7 +312,7 @@ internal sealed class WaylandSession : IWaylandSession
     }
 
     // InputCapture's session and its EIS receiver, with the outputs read alongside to name the zones
-    private async Task StartMaster(MasterLive live, PortalTokens tokens, CancellationToken cancel)
+    private async Task StartMaster(MasterLive live, CancellationToken cancel)
     {
         var capture = live.Capture;
         capture.Closed += () => Lose(live, "the portal closed the input capture session");
@@ -213,7 +323,7 @@ internal sealed class WaylandSession : IWaylandSession
             _ = ZonesChanged(live);
         };
         live.Names?.WhenChanged(() => ScreensChanged?.Invoke());
-        await SaveTokens(tokens with { Master = capture.RestoreToken }, cancel);
+        await UpdateTokens(t => t with { Master = capture.RestoreToken }, cancel);
         using var eis = await capture.ConnectToEis();
         var ei = live.Connect(EiContext.Receiver(eis, EiName, _log));
         // a disconnect the dispatch thread saw before the handler was attached
@@ -222,11 +332,11 @@ internal sealed class WaylandSession : IWaylandSession
     }
 
     // RemoteDesktop's session and its EIS sender, with the outputs read alongside to name the regions
-    private async Task StartRemoteDesktop(EisSlaveLive live, PortalTokens tokens, CancellationToken cancel)
+    private async Task StartRemoteDesktop(EisSlaveLive live, CancellationToken cancel)
     {
         live.Remote.Closed += () => Lose(live, "the portal closed the remote desktop session");
         live.Names?.WhenChanged(() => DevicesChanged(live));
-        await SaveTokens(tokens with { Slave = live.Remote.RestoreToken }, cancel);
+        await UpdateTokens(t => t with { Slave = live.Remote.RestoreToken }, cancel);
         using var eis = await live.Remote.ConnectToEis();
         var sender = EiContext.Sender(eis, EiName, _log);
         // the session's own handler first, so the session hears a loss first; before any device can make it ready
@@ -368,16 +478,23 @@ internal sealed class WaylandSession : IWaylandSession
         }
     }
 
-    private async Task SaveTokens(PortalTokens tokens, CancellationToken cancel)
+    // one grant's token replaced in the file as it stands, one change at a time, so a keyboard's grant and a session's
+    // never overwrite each other
+    private async Task UpdateTokens(Func<PortalTokens, PortalTokens> change, CancellationToken cancel)
     {
+        await _tokensGate.WaitAsync(cancel);
         try
         {
-            await PrivateFile.Write(_tokenPath, ManagementJson.Serialize(tokens), PrivateFile.OwnerOnly, cancel);
+            await PrivateFile.Write(_tokenPath, ManagementJson.Serialize(change(await LoadTokens(cancel))), PrivateFile.OwnerOnly, cancel);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             // the session runs regardless; the next start just asks again
             if (_log.IsEnabled(LogLevel.Warning)) _log.LogWarning(LogEvents.FilePaths, "Cannot save the portal restore token to {Path}: {Error}", _tokenPath, e.Message);
+        }
+        finally
+        {
+            _tokensGate.Release();
         }
     }
 
@@ -406,9 +523,11 @@ internal sealed class WaylandSession : IWaylandSession
             }
         }
         _disposing.Dispose();
+        _tokensGate.Dispose();
     }
 
-    private sealed record PortalTokens(string? Master, string? Slave);
+    // Keys: the master's keyboard-only RemoteDesktop grant
+    private sealed record PortalTokens(string? Master, string? Slave, string? Keys = null);
 
     // one started session: the bus and what the mode and backend started on it
     private abstract class Live(PortalBus bus)
@@ -416,7 +535,7 @@ internal sealed class WaylandSession : IWaylandSession
         private int _lost;
 
         protected Lock Gate { get; } = new();
-        protected PortalBus Bus { get; } = bus;
+        internal PortalBus Bus { get; } = bus;
         internal bool Published { get; set; }
         internal bool IsLost => Volatile.Read(ref _lost) != 0;
 
