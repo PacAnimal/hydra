@@ -74,7 +74,7 @@ public class XorgShortcutInjectorTests
         var pressing = new XorgShortcutInjector(_time).PressControl('v', null, CancellationToken.None);
         await _time.Started.Next("the poll");
         Fake(shift, false);
-        _time.Advance(KeysUp.Poll);
+        _time.Advance(Polling.Interval);
 
         using (Assert.EnterMultipleScope())
         {
@@ -94,7 +94,7 @@ public class XorgShortcutInjectorTests
             while (!pressing.IsCompleted)
             {
                 await Task.WhenAny(_time.Started.Next("a poll"), pressing).WaitAsync(TestBound.Bound);
-                _time.Advance(KeysUp.Poll);
+                _time.Advance(Polling.Interval);
             }
 
             Assert.That(await pressing, Is.EqualTo(ShortcutPress.KeysHeld));

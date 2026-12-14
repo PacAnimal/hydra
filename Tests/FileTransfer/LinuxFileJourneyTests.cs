@@ -56,7 +56,7 @@ public class LinuxFileJourneyTests
 
         // copied where the files are
         _app.SetClipboard(new ClipboardSnapshot("copied on the source", null, null));
-        var copied = new LinuxFileSelectionDetector(_clipboard, _keys, TimeProvider.System, new CapturingLog<LinuxFileSelectionDetector>())
+        var copied = new LinuxFileSelectionDetector(_clipboard, _keys, () => true, TimeProvider.System, new CapturingLog<LinuxFileSelectionDetector>())
             .GetSelectedPaths(CancellationToken.None);
         using (Assert.EnterMultipleScope())
         {

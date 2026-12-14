@@ -437,7 +437,8 @@ if (config != null)
     else if (OperatingSystem.IsLinux())
         // the file manager's own Ctrl+C on a borrowed clipboard, wherever there is a clipboard and a keyboard to press it
         services.AddSingleton<IFileSelectionDetector>(sp => sp.GetService<BorrowableClipboard>() is { } clipboard && sp.GetService<IShortcutInjector>() is { } injector
-            ? new LinuxFileSelectionDetector(clipboard, injector, TimeProvider.System, sp.GetRequiredService<ILogger<LinuxFileSelectionDetector>>())
+            ? new LinuxFileSelectionDetector(clipboard, injector, KeysReachApps(sp, profile.Mode, wayland), TimeProvider.System,
+                sp.GetRequiredService<ILogger<LinuxFileSelectionDetector>>())
             : new NullFileSelectionDetector());
     else
         services.AddSingleton<IFileSelectionDetector, NullFileSelectionDetector>();
@@ -465,7 +466,7 @@ if (config != null)
             // guarded again, as the platform analyzer does not follow the branch into a lambda
             services.AddSingleton<IDropTargetResolver>(sp => OperatingSystem.IsLinux() && sp.GetService<BorrowableClipboard>() is { } clipboard && sp.GetService<IShortcutInjector>() is { } injector
                 ? new LinuxDropTargetResolver(clipboard, injector, sp.GetRequiredService<IOsdNotification>(),
-                    PasteReady(sp, profile.Mode, wayland),
+                    KeysReachApps(sp, profile.Mode, wayland),
                     LinuxDropTargetResolver.DefaultStagingRoot(), TimeProvider.System, sp.GetRequiredService<ILogger<LinuxDropTargetResolver>>())
                 : new NullDropTargetResolver());
         }
@@ -545,9 +546,9 @@ if (HydraConfig.HasScreenCountConditions(profiles))
 app.Run();
 processLock?.Dispose();
 
-// when a Linux paste's Ctrl+V reaches the app: a master's cursor home (during a visit its grab takes the keys) and, on
-// Wayland, no transfer panel up, as it has the keyboard there (X11's never takes it)
-static Func<bool> PasteReady(IServiceProvider sp, Mode mode, bool wayland)
+// when a Linux copy's Ctrl+C or paste's Ctrl+V reaches the app: a master's cursor home (during a visit its grab takes
+// the keys) and, on Wayland, no transfer panel up, as it has the keyboard there (X11's never takes it)
+static Func<bool> KeysReachApps(IServiceProvider sp, Mode mode, bool wayland)
 {
     var input = mode == Mode.Master ? sp.GetRequiredService<IPlatformInput>() : null;
     var panel = wayland ? sp.GetRequiredService<IFileTransferDialog>() as LinuxTransferDialog : null;

@@ -28,7 +28,6 @@ internal sealed class LinuxDropTargetResolver(
     internal const string KeptOsd = "Files Kept, Not Pasted";
     internal static readonly TimeSpan PasteWait = TimeSpan.FromSeconds(3);
     internal static readonly TimeSpan ReadyWait = TimeSpan.FromMinutes(5);
-    internal static readonly TimeSpan Poll = TimeSpan.FromMilliseconds(15);
     internal static readonly TimeSpan KeptFor = TimeSpan.FromHours(24);
     private const UnixFileMode OwnerOnly = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
 
@@ -108,9 +107,9 @@ internal sealed class LinuxDropTargetResolver(
 
     // the files on the borrowed clipboard, then Ctrl+V on keys opened for it
     private Task<Taken> PasteOn(string[] items) =>
-        clipboard.Borrow(injector, async (keys, os) =>
+        clipboard.Borrow(new ReachingKeys(injector, ready), async (keys, os) =>
         {
-            if (!ready() || !os.WriteFiles(items, cut: true)) return Taken.Kept;
+            if (!os.WriteFiles(items, cut: true)) return Taken.Kept;
             var before = os.FileFetches();
             // pressed again only when nothing fetched them, as a second Ctrl+V that landed pastes twice
             var press = await keys.PressControl('v', before is { } at ? landed => Fetched(os, at, landed) : null, CancellationToken.None);
@@ -121,28 +120,11 @@ internal sealed class LinuxDropTargetResolver(
         }, (os, _) => os.CanUseEchoFallback(), _ => Taken.Kept, CancellationToken.None);
 
     // ready to press, within ReadyWait
-    private async Task<bool> Ready()
-    {
-        var until = time.GetUtcNow() + ReadyWait;
-        while (!ready())
-        {
-            if (time.GetUtcNow() >= until) return false;
-            await Task.Delay(Poll, time);
-        }
-        return true;
-    }
+    private Task<bool> Ready() => Polling.Until(ready, ReadyWait, time, CancellationToken.None);
 
     // an app fetched the files within PasteWait
-    private async Task<bool> Fetched(ILinuxClipboard os, long before, CancellationToken cancel)
-    {
-        var until = time.GetUtcNow() + PasteWait;
-        while (os.FileFetches() == before)
-        {
-            if (time.GetUtcNow() >= until) return false;
-            await Task.Delay(Poll, time, cancel);
-        }
-        return true;
-    }
+    private Task<bool> Fetched(ILinuxClipboard os, long before, CancellationToken cancel) =>
+        Polling.Until(() => os.FileFetches() != before, PasteWait, time, cancel);
 
     // staging folders left over KeptFor, never one in use; a link is removed, never followed
     private void Sweep()

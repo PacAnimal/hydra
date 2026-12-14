@@ -2,7 +2,7 @@ namespace Hydra.Platform.Linux;
 
 // how a shortcut's press went: Pressed (sent, or queued on a slave, and landed if asked), NotLanded (pressed twice,
 // never landed), KeysHeld (the user held a key past KeysUp.Bound), Denied (the user refused the keyboard; asked again
-// next time), Unavailable (no keyboard to press it with)
+// next time), Unavailable (no keyboard to press it with, or none whose keys would reach the app: ReachingKeys)
 internal enum ShortcutPress
 {
     Pressed,
@@ -59,23 +59,26 @@ internal sealed class PressingKeys(Func<char, bool> press) : IShortcutKeys
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
 }
 
-// waits for the user's keys to be let go of, asking held every Poll, at most Bound
+// keys opened only while they still reach the app (ready asked once they are open, which can take seconds): keys that
+// would not (a master's cursor gone into its grab, a Wayland panel come up) are refused, so a borrow lends nothing
+internal sealed class ReachingKeys(IShortcutInjector inner, Func<bool> ready) : IShortcutInjector
+{
+    public async Task<IShortcutKeys> Open(CancellationToken cancel)
+    {
+        var keys = await inner.Open(cancel);
+        if (keys.Refused != null || ready()) return keys;
+        await keys.DisposeAsync();
+        return new RefusedKeys(ShortcutPress.Unavailable);
+    }
+}
+
+// waits for the user's keys to be let go of, at most Bound
 internal static class KeysUp
 {
     internal static readonly TimeSpan Bound = TimeSpan.FromSeconds(3);
-    internal static readonly TimeSpan Poll = TimeSpan.FromMilliseconds(15);
 
     // whether they were let go of in time
-    internal static async Task<bool> Wait(Func<bool> held, TimeProvider time, CancellationToken cancel)
-    {
-        var until = time.GetUtcNow() + Bound;
-        while (held())
-        {
-            if (time.GetUtcNow() >= until) return false;
-            await Task.Delay(Poll, time, cancel);
-        }
-        return true;
-    }
+    internal static Task<bool> Wait(Func<bool> held, TimeProvider time, CancellationToken cancel) => Polling.Until(() => !held(), Bound, time, cancel);
 }
 
 internal static class ShortcutLanding

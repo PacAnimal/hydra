@@ -81,7 +81,7 @@ public class LinuxDropTargetResolverTests
         var until = DateTime.UtcNow + TestBound.Bound;
         while (!_resolver.Pasting.IsCompleted && DateTime.UtcNow < until)
         {
-            _time.Advance(LinuxDropTargetResolver.Poll);
+            _time.Advance(Polling.Interval);
             await Task.Yield();
         }
         await _resolver.Pasting.WaitAsync(TestBound.Bound);
@@ -213,13 +213,34 @@ public class LinuxDropTargetResolverTests
         _resolver.MoveToDestination(Received(), staging);
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(await _time.Started.Next("a look for the keys"), Is.EqualTo(LinuxDropTargetResolver.Poll));
+            Assert.That(await _time.Started.Next("a look for the keys"), Is.EqualTo(Polling.Interval));
             Assert.That(_injector.Pressed, Is.Empty);
         }
         _ready = true;
         await Settle();
 
         Assert.That(_injector.Pressed, Is.EqualTo(['v']));
+    }
+
+    // ready when the wait ends but gone by the time the keys open (a master's cursor left meanwhile): the files are kept,
+    // and the clipboard is never borrowed
+    [Test]
+    public async Task KeysNoLongerReachingTheApp_AsTheyOpen_KeepTheFiles()
+    {
+        _os.Copy("mine");
+        _injector.OnOpen = () => _ready = false;
+        var staging = _resolver.GetPasteDirectory();
+
+        await Paste(staging);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_injector.Pressed, Is.Empty);
+            Assert.That(File.Exists(Path.Combine(staging, "a.txt")), Is.True);
+            Assert.That(_os.Writes, Is.Empty, "the clipboard never borrowed");
+            Assert.That(ServedText, Is.EqualTo("mine"));
+        }
+        Assert.That(await _osd.Shown.Next("the files kept"), Is.EqualTo(LinuxDropTargetResolver.KeptOsd));
     }
 
     // never ready is no sign nothing would take the files: they are kept, and said so

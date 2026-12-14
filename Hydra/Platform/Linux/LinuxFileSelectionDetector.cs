@@ -7,13 +7,15 @@ namespace Hydra.Platform.Linux;
 // what lands read as files, then the clipboard is put back (the keys' own clipboard, a GNOME or KDE master's at home, is
 // not: the copy stays). Nothing landing, or a copy that is not files, is nothing selected; the files there before are
 // never taken for the selection. A cut is read as a copy, so the source stays. Linux cannot tell which app has the
-// keyboard, so whatever does is asked
-internal sealed class LinuxFileSelectionDetector(BorrowableClipboard clipboard, IShortcutInjector injector, TimeProvider time, ILogger log)
+// keyboard, so whatever does is asked, once ready says the keys reach it (a master's cursor home, no Wayland transfer
+// panel up), waiting KeysWait for that and asked again once they are open
+internal sealed class LinuxFileSelectionDetector(BorrowableClipboard clipboard, IShortcutInjector injector, Func<bool> ready, TimeProvider time, ILogger log)
     : IFileSelectionDetector
 {
     // how long a press waits for the copy to land
     internal static readonly TimeSpan CopyWait = TimeSpan.FromSeconds(1);
-    internal static readonly TimeSpan Poll = TimeSpan.FromMilliseconds(15);
+    // how long the copy waits for the keys to reach the file manager: a panel closes CompletedFor after its transfer
+    internal static readonly TimeSpan KeysWait = TimeSpan.FromSeconds(5);
 
     public string FileManagerName => "file manager";
     public bool IsFileTransferSupported => true;
@@ -24,7 +26,12 @@ internal sealed class LinuxFileSelectionDetector(BorrowableClipboard clipboard, 
     {
         try
         {
-            var copied = await clipboard.Borrow(injector, async (keys, os) =>
+            if (!await Polling.Until(ready, KeysWait, time, cancel))
+            {
+                log.LogWarning("Copy hotkey: Ctrl+C would not have reached the file manager (the cursor away or the transfer panel up), so it was not pressed");
+                return FileSelectionResult.Failure;
+            }
+            var copied = await clipboard.Borrow(new ReachingKeys(injector, ready), async (keys, os) =>
             {
                 // cleared first, so a copy landing is one that moved it off Hydra's write
                 if (!os.ClearClipboard()) return Copied.Failed;
@@ -32,7 +39,11 @@ internal sealed class LinuxFileSelectionDetector(BorrowableClipboard clipboard, 
                 if (press == ShortcutPress.NotLanded) return Copied.Nothing;
                 if (press != ShortcutPress.Pressed) return Copied.Failed;
                 return new Copied(true, true, os.ReadFiles(), os.ChangeCount());
-            }, (os, copied) => copied.StillThere(os), _ => Copied.Failed, cancel);
+            }, (os, copied) => copied.StillThere(os), why =>
+            {
+                if (log.IsEnabled(LogLevel.Warning)) log.LogWarning("Copy hotkey: Ctrl+C could not be pressed ({Why})", why);
+                return Copied.Failed;
+            }, cancel);
             return copied.Result(log);
         }
         catch (ClipboardUnreadableException ex)
@@ -43,16 +54,7 @@ internal sealed class LinuxFileSelectionDetector(BorrowableClipboard clipboard, 
     }
 
     // a copy moved the clipboard off Hydra's write within CopyWait
-    private async Task<bool> Landed(ILinuxClipboard os, CancellationToken cancel)
-    {
-        var until = time.GetUtcNow() + CopyWait;
-        while (os.CanUseEchoFallback())
-        {
-            if (time.GetUtcNow() >= until) return false;
-            await Task.Delay(Poll, time, cancel);
-        }
-        return true;
-    }
+    private Task<bool> Landed(ILinuxClipboard os, CancellationToken cancel) => Polling.Until(() => !os.CanUseEchoFallback(), CopyWait, time, cancel);
 
     // what the press left: whether it got an answer, whether a copy landed, the files read, and the counter then
     private sealed record Copied(bool Read, bool Landed, CopiedFiles? Files, long? At)

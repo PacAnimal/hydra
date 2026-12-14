@@ -300,7 +300,7 @@ public class WaylandShortcutInjectorTests
         await _time.Started.Next("the poll");
         Assert.That(_session.Opens, Is.Zero, "nothing opened under the chord");
         _held = false;
-        _time.Advance(KeysUp.Poll);
+        _time.Advance(Polling.Interval);
         await _time.Started.Next("the settle");
         _time.Advance(WaylandShortcutInjector.Settle);
 
@@ -321,7 +321,7 @@ public class WaylandShortcutInjectorTests
         while (!pressing.IsCompleted)
         {
             await Task.WhenAny(_time.Started.Next("a poll"), pressing).WaitAsync(Bound);
-            _time.Advance(KeysUp.Poll);
+            _time.Advance(Polling.Interval);
         }
 
         using (Assert.EnterMultipleScope())

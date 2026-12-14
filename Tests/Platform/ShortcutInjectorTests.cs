@@ -36,11 +36,11 @@ public class ShortcutInjectorTests
         var waiting = KeysUp.Wait(() => _held, _time, CancellationToken.None);
 
         await _time.Started.Next("the first poll");
-        _time.Advance(KeysUp.Poll);
+        _time.Advance(Polling.Interval);
         await _time.Started.Next("the second poll");
         Assert.That(waiting.IsCompleted, Is.False, "still held");
         _held = false;
-        _time.Advance(KeysUp.Poll);
+        _time.Advance(Polling.Interval);
 
         Assert.That(await waiting.WaitAsync(TestBound.Bound), Is.True);
     }
@@ -53,7 +53,7 @@ public class ShortcutInjectorTests
         while (!waiting.IsCompleted)
         {
             await Task.WhenAny(_time.Started.Next("a poll"), waiting).WaitAsync(TestBound.Bound);
-            _time.Advance(KeysUp.Poll);
+            _time.Advance(Polling.Interval);
         }
 
         using (Assert.EnterMultipleScope())
