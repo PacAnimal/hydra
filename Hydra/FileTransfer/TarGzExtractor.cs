@@ -16,7 +16,10 @@ public sealed class TarGzExtractor : IDisposable
 
     private readonly ArchiveNames _names;
     private readonly Action<string> _onFileStart;
-    private readonly Pipe _pipe = new();
+    // a chunk in a piece or two: at a pipe's default 4 KiB a chunk is dozens of pooled arrays, more than a small machine's pool keeps
+    internal static readonly PipeOptions Buffering = new(minimumSegmentSize: TarGzStreamer.ChunkSize);
+
+    private readonly Pipe _pipe;
     private readonly Task _extractTask;
     private readonly IncrementalHash _sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
     private long _bytesReceived;
@@ -29,8 +32,13 @@ public sealed class TarGzExtractor : IDisposable
     // uncompressed bytes written to disk — use this for progress display
     public long BytesExtracted => Interlocked.Read(ref _bytesExtracted);
 
-    public TarGzExtractor(string tempDir, Action<string> onFileStart, CancellationToken cancel)
+    public TarGzExtractor(string tempDir, Action<string> onFileStart, CancellationToken cancel) : this(tempDir, onFileStart, Buffering, cancel)
     {
+    }
+
+    internal TarGzExtractor(string tempDir, Action<string> onFileStart, PipeOptions buffering, CancellationToken cancel)
+    {
+        _pipe = new Pipe(buffering);
         _onFileStart = onFileStart;
         Directory.CreateDirectory(tempDir);
         _names = ArchiveNames.ForThisPlatform(tempDir);

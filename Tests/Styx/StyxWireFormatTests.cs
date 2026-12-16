@@ -1,9 +1,15 @@
 using System.Buffers;
+using System.IO.Pipelines;
 using Cathedral.Config;
 using Cathedral.Utils;
 using Common.DTO;
+using Common.Interfaces;
 using MessagePack;
 using MessagePack.Resolvers;
+using Microsoft.AspNetCore.SignalR;
+using Microsoft.AspNetCore.SignalR.Protocol;
+using Microsoft.Extensions.Options;
+using Styx;
 using Tests.Setup;
 
 namespace Tests.Styx;
@@ -113,5 +119,29 @@ public class StyxWireFormatTests
             Assert.That(bytes[0], Is.InRange((byte)0xc4, (byte)0xc6), "payload must use a MessagePack bin type");
             Assert.That(bytes, Has.Length.EqualTo(5), "3 bytes plus a 2-byte bin8 header, not base64");
         }
+    }
+
+    // the relay writes a message to its transport in large pieces, and the bytes are those its protocol writes in one
+    [TestCase(0)]
+    [TestCase(64 * 1024 + 1)]
+    [TestCase(Constants.TransportFirstPieceBytes * 3 + 7)]
+    [TestCase(Constants.MaxMessageMebiBytes * 1024 * 1024 - 1024)]
+    public void TheRelayWritesAMessageAsItsProtocolWritesIt(int size)
+    {
+        var options = Options.Create(new MessagePackHubProtocolOptions { SerializerOptions = Hub });
+        var inner = new MessagePackHubProtocol(options);
+        var relay = new LargePieceHubProtocol(new MessagePackHubProtocol(options));
+        using var payload = SegmentedBuffer.From(TestMessages.Opaque(size));
+        var message = new InvocationMessage(nameof(IStyxClient.Receive), ["sender", "203.0.113.7", payload]);
+
+        // a pipe hands out what it is asked for, so a message written to one is written in the pieces that were asked
+        var pipe = new Pipe(new PipeOptions(pauseWriterThreshold: 0, useSynchronizationContext: false));
+        relay.WriteMessage(message, pipe.Writer);
+        pipe.Writer.Complete();
+        Assert.That(pipe.Reader.TryRead(out var written), Is.True);
+        var record = written.Buffer.ToArray();
+        pipe.Reader.Complete();
+
+        Assert.That(record.AsSpan().SequenceEqual(inner.GetMessageBytes(message).Span), Is.True, "the relay's record differs from its protocol's");
     }
 }

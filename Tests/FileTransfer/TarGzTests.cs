@@ -1,5 +1,6 @@
 using System.Formats.Tar;
 using System.IO.Compression;
+using System.IO.Pipelines;
 using Hydra.FileTransfer;
 using Tests.Setup;
 
@@ -276,6 +277,45 @@ public class TarGzExtractorTests
             await extractor.WriteChunk(chunk);
 
         Assert.That(extractor.BytesReceived, Is.EqualTo(chunks.Sum(c => (long)c.Length)));
+    }
+
+    // a chunk is buffered in a piece or two, so receiving holds no more arrays of any size at once than a one-CPU pool keeps
+    [Test]
+    public async Task ReceivingHoldsNoMoreOfAnySizeThanAOneCpuPoolKeeps()
+    {
+        var held = await HeldWhileExtracting(TarGzExtractor.Buffering);
+        Assert.That(held.MostHeldAtOnce.Values, Has.All.LessThanOrEqualTo(SharedPoolHolding.ArraysKeptPerSizeOnOneCpu), held.ToString);
+    }
+
+    // the control: a pipe's own 4 KiB segments hold a chunk in more arrays than a one-CPU pool keeps
+    [Test]
+    public async Task ReceivingIntoAPipesOwnSegmentsHoldsMoreThanAOneCpuPoolKeeps()
+    {
+        var held = await HeldWhileExtracting(new PipeOptions());
+        Assert.That(held.MostHeldAtOnce.Values.Max(), Is.GreaterThan(SharedPoolHolding.ArraysKeptPerSizeOnOneCpu), held.ToString);
+    }
+
+    // a file that does not compress, sent and extracted, counting the pool while its chunks go in
+    private async Task<SharedPoolHolding> HeldWhileExtracting(PipeOptions buffering)
+    {
+        var file = Path.Combine(_tempRoot, "random.bin");
+        var bytes = new byte[16 * TarGzStreamer.ChunkSize];
+        new Random(bytes.Length).NextBytes(bytes);
+        await File.WriteAllBytesAsync(file, bytes);
+        var (chunks, hash) = await SentArchive.Of([file]);
+
+        using var extractor = new TarGzExtractor(Path.Combine(_tempRoot, "extract"), NoFileStart, buffering, CancellationToken.None);
+        var held = new SharedPoolHolding();
+        held.Start();
+        foreach (var chunk in chunks)
+            await extractor.WriteChunk(chunk);
+        await extractor.Complete().AsTask().WaitAsync(TestBound.Bound);
+        held.Stop();
+        held.Dispose();
+
+        TestContext.Out.WriteLine($"receiving {chunks.Count} chunks held at most {held}");
+        Assert.That(extractor.GetHash(), Is.EqualTo(hash), "the premise: the file arrived whole");
+        return held;
     }
 
     [Test]
