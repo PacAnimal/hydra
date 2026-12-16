@@ -1,6 +1,7 @@
 using System.Formats.Tar;
 using System.IO.Compression;
 using System.Security.Cryptography;
+using Cathedral.Utils;
 
 namespace Hydra.FileTransfer;
 
@@ -17,11 +18,12 @@ public static class TarGzStreamer
         SourceTree.Walk(paths).Where(e => !e.IsDirectory).Sum(e => e.Status.Size);
 
     // creates a tar.gz stream from paths, calls onChunk for each bounded chunk of compressed output.
-    // onChunk receives (compressedData, sequenceNumber, uncompressedBytesWrittenSoFar).
+    // onChunk receives (compressedData, sequenceNumber, uncompressedBytesWrittenSoFar); compressedData is reused for the
+    // next chunk, so onChunk is done with it once its task completes.
     // returns SHA-256 hash of all compressed bytes (same data the receiver will hash). what is not sent (a link, a FIFO,
     // a file gone or unreadable) is named to onSkipped with why.
-    public static async Task<byte[]> Compress(List<string> paths, Func<byte[], int, long, ValueTask> onChunk, Action<string> onFileStart, CancellationToken cancel,
-        Action<string, string>? onSkipped = null)
+    public static async Task<byte[]> Compress(List<string> paths, Func<ReadOnlyMemory<byte>, int, long, ValueTask> onChunk, Action<string> onFileStart,
+        CancellationToken cancel, Action<string, string>? onSkipped = null)
     {
         var progress = new StreamProgress();
         await using var chunker = new ChunkingWriteStream(ChunkSize, data => onChunk(data, progress.Sequence++, progress.UncompressedWritten));
@@ -95,7 +97,7 @@ public static class TarGzStreamer
     internal sealed class ByteCountingStream(Stream inner, Action<long> onCount) : Stream
     {
         private long _total;
-        private readonly byte[] _buf = new byte[ProgressBufferSize];
+        private readonly BufferPool _buf = BufferPool.Create(ProgressBufferSize);
         private int _pos;
 
         public override bool CanRead => false;
@@ -113,7 +115,7 @@ public static class TarGzStreamer
             while (src.Length > 0)
             {
                 var toCopy = Math.Min(_buf.Length - _pos, src.Length);
-                src[..toCopy].CopyTo(_buf.AsSpan(_pos));
+                src[..toCopy].CopyTo(_buf.AsSpan()[_pos..]);
                 _pos += toCopy;
                 src = src[toCopy..];
                 if (_pos == _buf.Length) FlushBuffer();
@@ -129,7 +131,7 @@ public static class TarGzStreamer
             while (src.Length > 0)
             {
                 var toCopy = Math.Min(_buf.Length - _pos, src.Length);
-                src[..toCopy].CopyTo(_buf.AsMemory(_pos));
+                src[..toCopy].CopyTo(_buf.Slice(_pos));
                 _pos += toCopy;
                 src = src[toCopy..];
                 if (_pos == _buf.Length) await FlushBufferAsync(cancellationToken);
@@ -141,7 +143,7 @@ public static class TarGzStreamer
             if (_pos == 0) return;
             _total += _pos;
             onCount(_total);
-            inner.Write(_buf, 0, _pos);
+            inner.Write(_buf.SliceReadOnlySpan(0, _pos));
             _pos = 0;
         }
 
@@ -150,22 +152,38 @@ public static class TarGzStreamer
             if (_pos == 0) return;
             _total += _pos;
             onCount(_total);
-            await inner.WriteAsync(_buf.AsMemory(0, _pos), cancel);
+            await inner.WriteAsync(_buf.SliceReadOnlyMemory(0, _pos), cancel);
             _pos = 0;
         }
 
         public override void Flush() { FlushBuffer(); inner.Flush(); }
         public override async Task FlushAsync(CancellationToken cancellationToken) { await FlushBufferAsync(cancellationToken); await inner.FlushAsync(cancellationToken); }
 
-        protected override void Dispose(bool disposing) { if (disposing) { FlushBuffer(); inner.Dispose(); } base.Dispose(disposing); }
-        public override async ValueTask DisposeAsync() { await FlushBufferAsync(CancellationToken.None); await inner.DisposeAsync(); await base.DisposeAsync(); }
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                FlushBuffer();
+                inner.Dispose();
+                _buf.Dispose();
+            }
+            base.Dispose(disposing);
+        }
+
+        public override async ValueTask DisposeAsync()
+        {
+            await FlushBufferAsync(CancellationToken.None);
+            await inner.DisposeAsync();
+            await base.DisposeAsync();
+        }
     }
 
-    // write-only stream that accumulates bytes and fires a callback for each full chunk, hashing what it hands out
-    internal sealed class ChunkingWriteStream(int chunkSize, Func<byte[], ValueTask> onChunk) : Stream
+    // write-only stream that accumulates bytes and fires a callback for each full chunk, hashing what it hands out; every
+    // chunk is the one buffer, refilled once the callback's task completes
+    internal sealed class ChunkingWriteStream(int chunkSize, Func<ReadOnlyMemory<byte>, ValueTask> onChunk) : Stream
     {
         private readonly IncrementalHash _sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        private byte[] _buffer = new byte[chunkSize];
+        private readonly BufferPool _buffer = BufferPool.Create(chunkSize);
         private int _pos;
 
         // SHA-256 of every chunk handed to onChunk so far
@@ -198,7 +216,7 @@ public static class TarGzStreamer
             {
                 var canFit = chunkSize - _pos;
                 var toCopy = Math.Min(canFit, remaining);
-                buffer.Slice(srcOffset, toCopy).CopyTo(_buffer.AsMemory(_pos));
+                buffer.Slice(srcOffset, toCopy).CopyTo(_buffer.Slice(_pos));
                 _pos += toCopy;
                 srcOffset += toCopy;
                 remaining -= toCopy;
@@ -210,32 +228,24 @@ public static class TarGzStreamer
         // flush any remaining bytes as a final (possibly partial) chunk
         public async Task FlushFinal()
         {
-            if (_pos > 0)
-            {
-                var chunk = new byte[_pos];
-                Array.Copy(_buffer, chunk, _pos);
-                _pos = 0;
-                await Emit(chunk);
-            }
+            if (_pos > 0) await FlushChunk();
         }
 
         private async Task FlushChunk()
         {
-            var chunk = _buffer;
-            _buffer = new byte[chunkSize];
+            var chunk = _buffer.Slice(0, _pos);
             _pos = 0;
-            await Emit(chunk);
-        }
-
-        private ValueTask Emit(byte[] chunk)
-        {
-            _sha.AppendData(chunk);
-            return onChunk(chunk);
+            _sha.AppendData(chunk.Span);
+            await onChunk(chunk);
         }
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) _sha.Dispose();
+            if (disposing)
+            {
+                _sha.Dispose();
+                _buffer.Dispose();
+            }
             base.Dispose(disposing);
         }
     }

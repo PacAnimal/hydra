@@ -285,7 +285,7 @@ public sealed class ClipboardStreamSender : IAsyncDisposable
             var payload = step.Length is 0
                 ? stream.BeginPayload
                 : MessageSerializer.Encode(MessageKind.ClipboardStreamChunk,
-                    new ClipboardStreamChunkMessage(stream.Id, step.Offset, stream.Blob.AsSpan(step.Offset, step.Length).ToArray()));
+                    new ClipboardStreamChunkSlice(stream.Id, step.Offset, stream.Blob.AsMemory(step.Offset, step.Length)));
             // handed over under the lock, so a stream aborted or replaced since it was picked never sends again
             lock (_lock)
             {

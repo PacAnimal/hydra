@@ -90,7 +90,7 @@ public class FileTransferServiceTests
     {
         var chunks = new List<(byte[] data, int seq)>();
         var sha = await TarGzStreamer.Compress([path],
-            (data, seq, _) => { chunks.Add((data, seq)); return ValueTask.CompletedTask; },
+            (data, seq, _) => { chunks.Add((data.ToArray(), seq)); return ValueTask.CompletedTask; },
             NoFileStart, CancellationToken.None);
         return (chunks, sha, chunks.Sum(c => (long)c.data.Length));
     }
@@ -171,7 +171,7 @@ public class FileTransferServiceTests
         await Simulate(MessageKind.FileTransferRequest, new FileTransferRequestMessage());
 
         // chunk and done from a different host — both dropped
-        await Simulate("wrong-host", MessageKind.FileTransferChunk, new FileTransferChunkMessage(0, [1, 2, 3]));
+        await Simulate("wrong-host", MessageKind.FileTransferChunk, new FileTransferChunkMessage(0, new byte[] { 1, 2, 3 }));
         await Simulate("wrong-host", MessageKind.FileTransferDone, new FileTransferDoneMessage(0, new byte[32]));
 
         // receiver still active — wrong-host messages did not finalize or disrupt it

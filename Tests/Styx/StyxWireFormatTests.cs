@@ -1,7 +1,10 @@
+using System.Buffers;
 using Cathedral.Config;
+using Cathedral.Utils;
 using Common.DTO;
 using MessagePack;
 using MessagePack.Resolvers;
+using Tests.Setup;
 
 namespace Tests.Styx;
 
@@ -45,6 +48,25 @@ public class StyxWireFormatTests
     {
         AssertEncodesAsDocumented(TwoHosts, "Send targetHosts");
         AssertEncodesAsDocumented(new byte[] { 0, 1, 2, 255 }, "Send payload");
+    }
+
+    // the relay binds Send's payload pooled and writes Receive's from it; either way it is the bin a byte[] is
+    [TestCase(0)]
+    [TestCase(64)]
+    [TestCase(64 * 1024 + 1)]
+    [TestCase(4 * 1024 * 1024 + 3)]
+    public void APooledPayload_EncodesAsTheDocumentedByteArray(int size)
+    {
+        var bytes = TestMessages.Opaque(size);
+        using var pooled = SegmentedBuffer.From(bytes);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(MessagePackSerializer.Serialize(pooled, Hub), Is.EqualTo(MessagePackSerializer.Serialize(bytes, Documented)),
+                "a pooled payload no longer encodes the way Styx.md documents");
+            using var read = MessagePackSerializer.Deserialize<SegmentedBuffer>(MessagePackSerializer.Serialize(bytes, Documented), Hub);
+            Assert.That(read.ToSequence().ToArray(), Is.EqualTo(bytes), "a documented payload no longer binds");
+        }
     }
 
     [Test]

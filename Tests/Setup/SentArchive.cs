@@ -16,7 +16,7 @@ public sealed record SentArchive(List<byte[]> Chunks, byte[] Hash)
         var skipped = new List<string>();
         var hash = await TarGzStreamer.Compress(paths, (data, _, _) =>
         {
-            chunks.Add([.. data]);
+            chunks.Add(data.ToArray());
             return ValueTask.CompletedTask;
         }, onFileStart ?? (_ => { }), CancellationToken.None, (entry, _) => skipped.Add(entry)).WaitAsync(TestBound.Bound);
         var sent = new SentArchive(chunks, hash);

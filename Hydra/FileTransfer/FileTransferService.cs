@@ -426,9 +426,10 @@ public sealed class FileTransferService : IDisposable
 
     private async Task HandleFileTransferChunk(string sourceHost, ReadOnlyMemory<byte> body)
     {
-        var chunk = body.ParseMessage<FileTransferChunkMessage>(_log, sourceHost);
-        if (chunk == null) return;
-        var (sequence, data) = (chunk.Sequence, chunk.Data);
+        // its data is pooled, and the extractor copies it before this returns
+        using var chunk = body.ParseMessage<PooledFileTransferChunkMessage>(_log, sourceHost);
+        if (chunk?.Data is not { } data) return;
+        var sequence = chunk.Sequence;
         ReceiverTransfer? receiver;
         lock (_lock) receiver = _receiver;
         if (receiver?.Extractor == null) return;
@@ -438,7 +439,7 @@ public sealed class FileTransferService : IDisposable
             return;
         }
 
-        try { await receiver.Extractor.WriteChunk(data); }
+        try { await receiver.Extractor.WriteChunk(data.AsReadOnlyMemory()); }
         catch (Exception e) when (e is InvalidOperationException or ObjectDisposedException) { return; } // pipe completed (cleanup raced with this chunk)
         receiver.TouchWatchdog();
         var extracted = receiver.Extractor.BytesExtracted;

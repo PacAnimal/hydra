@@ -69,7 +69,7 @@ public sealed class HydraTestClient(WebApplicationFactory<global::Styx.Program>?
         await parked.WaitAsync(TestBound.Bound);
     }
 
-    protected override async ValueTask<byte[]> EncryptForSend(byte[] payload, CancellationToken cancel)
+    protected override async ValueTask<BufferPool> EncryptForSend(byte[] payload, CancellationToken cancel)
     {
         if (_gate is { } gate && MessageLane.Of(payload) == gate.Lane)
         {

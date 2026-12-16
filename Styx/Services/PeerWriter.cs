@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using Cathedral.Utils;
 using Common.Interfaces;
 using Microsoft.AspNetCore.SignalR;
 
@@ -35,10 +36,13 @@ public sealed class PeerWriter(HubLifetimeManager<StyxHub> hub, [FromKeyedServic
     }
 
     // every target's place is reserved before any is written, so each takes it in the order it reached the relay, and a
-    // slow target holds up only this sender
-    public Task Receive(IReadOnlyList<string> connectionIds, string sourceHost, string sourceIp, byte[] payload)
+    // slow target holds up only this sender. The task ends only once every target's write has, so the caller may then
+    // let the payload go
+    public Task Receive(IReadOnlyList<string> connectionIds, string sourceHost, string sourceIp, SegmentedBuffer payload)
     {
         object?[] args = [sourceHost, sourceIp, payload];
+        // one target, the usual case, has no order across targets to keep
+        if (connectionIds.Count == 1) return Reserve(connectionIds[0], nameof(IStyxClient.Receive), args, false).Start();
         var reserved = new Reservation[connectionIds.Count];
         for (var i = 0; i < reserved.Length; i++) reserved[i] = Reserve(connectionIds[i], nameof(IStyxClient.Receive), args, false);
         var deliveries = new Task[reserved.Length];

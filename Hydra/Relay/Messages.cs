@@ -3,7 +3,7 @@ using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using Cathedral.Config;
-using Cathedral.Extensions;
+using Cathedral.Utils;
 using Hydra.Keyboard;
 using Hydra.Mouse;
 using Microsoft.Extensions.Logging;
@@ -60,6 +60,10 @@ public static class MessageKinds
     public static bool IsClipboard(MessageKind kind) => kind is MessageKind.ClipboardHash or MessageKind.ClipboardPush or MessageKind.ClipboardPull
         or MessageKind.ClipboardPullRequest or MessageKind.ClipboardPullResponse or MessageKind.ClipboardPushNone or MessageKind.ClipboardStreamBegin
         or MessageKind.ClipboardStreamChunk or MessageKind.ClipboardStreamAbort;
+
+    // the streams' bulk, whose body is pooled on receipt: every handler of these kinds decodes it before its first await,
+    // since a multicast MessageReceived awaits only its last subscriber
+    public static bool IsChunk(MessageKind kind) => kind is MessageKind.FileTransferChunk or MessageKind.ClipboardStreamChunk;
 }
 
 /// <summary>
@@ -204,13 +208,20 @@ public record ClipboardPushNoneMessage(int? Visit);
 public record ClipboardStreamBeginMessage(long Id, MessageKind Inner, int TotalBytes, ulong BlobHash, ulong ContentHash, int? PullId = null,
     int? Resends = null);
 public record ClipboardStreamChunkMessage(long Id, int Offset, byte[] Data);
+// ClipboardStreamChunkMessage as its sender encodes it, Data a slice of the streamed blob rather than a copy
+public sealed record ClipboardStreamChunkSlice(long Id, int Offset, ReadOnlyMemory<byte> Data);
 // failed: the sender gave up on it (a send failed, or dormancy), which the receiver shows; else it was superseded
 public record ClipboardStreamAbortMessage(long Id, bool? Failed = null);
 public record LockScreenMessage(long MillisecondsSinceLastInput);
 
 public record FileTransferRequestMessage(string? SourceHost = null);
 public record FileTransferStartMessage(string[] FileNames, long TotalBytes);
-public record FileTransferChunkMessage(int Sequence, byte[] Data);
+public record FileTransferChunkMessage(int Sequence, ReadOnlyMemory<byte> Data);
+// FileTransferChunkMessage as its receiver decodes it, Data in a pooled buffer that goes back on dispose
+public sealed record PooledFileTransferChunkMessage(int Sequence, BufferPool? Data) : IDisposable
+{
+    public void Dispose() => Data?.Dispose();
+}
 public record FileTransferDoneMessage(long TotalBytesSent, byte[] Sha256);
 public record FileTransferAbortMessage(string Reason);
 public record FileTransferAcceptedMessage;
@@ -227,23 +238,34 @@ public record LatencyProbeResponseMessage(long Sequence);
 public static class MessageSerializer
 {
     // relaxed escaping keeps non-ascii and markup as utf-8: the payload is aes-gcm encrypted end to end, never embedded in html
-    private static readonly JsonSerializerOptions EncodeOptions = new(SaneJson.CompactOptions) { Encoder = RelaxedUtf8Encoder.Instance };
+    internal static readonly JsonSerializerOptions EncodeOptions = new(SaneJson.CompactOptions) { Encoder = RelaxedUtf8Encoder.Instance };
 
-    // wire format: [1 byte kind][utf-8 json]
+    private static readonly JsonWriterOptions WriterOptions = new() { Encoder = EncodeOptions.Encoder, SkipValidation = true };
+
+    [ThreadStatic] private static Utf8JsonWriter? _writer;
+
+    // wire format: [1 byte kind][utf-8 json], written in one pass into a pooled buffer and copied out once
     public static byte[] Encode<T>(MessageKind kind, T message)
     {
-        var json = message.ToSaneJsonBytes(EncodeOptions);
-        var result = new byte[1 + json.Length];
-        result[0] = (byte)kind;
-        json.CopyTo(result, 1);
-        return result;
+        using var buffer = BufferPool.Create(0);
+        var output = buffer.GetWriter();
+        output.GetSpan(1)[0] = (byte)kind;
+        output.Advance(1);
+        var json = _writer ??= new Utf8JsonWriter(output, WriterOptions);
+        json.Reset(output);
+        // as object, so the runtime type is what is written
+        JsonSerializer.Serialize<object?>(json, message, EncodeOptions);
+        json.Flush();
+        return [.. buffer.AsReadOnlySpan()];
     }
 
-    public static DecodedMessage Decode(byte[] payload)
+    public static DecodedMessage Decode(byte[] payload) => Decode(payload.AsMemory());
+
+    public static DecodedMessage Decode(ReadOnlyMemory<byte> payload)
     {
         if (payload.Length == 0) throw new ArgumentException("Empty payload", nameof(payload));
-        var kind = (MessageKind)payload[0];
-        return new DecodedMessage(kind, payload.AsMemory(1));
+        var kind = (MessageKind)payload.Span[0];
+        return new DecodedMessage(kind, payload[1..]);
     }
 
     // UnsafeRelaxedJsonEscaping, but leaving a valid surrogate pair (an emoji) as utf-8 rather than two \u escapes

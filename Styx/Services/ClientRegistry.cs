@@ -8,6 +8,9 @@ public interface IClientRegistry
     ClientIdentity? Unregister(string connectionId);
     string? GetConnectionId(NetworkKey network, string hostName);
     ClientIdentity? GetIdentity(string connectionId);
+    // the sender's identity, and the connection of each named host on its network, under one lock; a name that is empty
+    // or not found is left out, and nothing is added for a sender with no identity
+    ClientIdentity? Resolve(string connectionId, string[] hostNames, List<string> connectionIds);
     // atomically kicks same-network+host duplicates AND registers the new connection under one lock, so two
     // concurrent authenticates for the same host can't both find nothing to kick and both register.
     RegistrationResult Register(string connectionId, NetworkKey network, string hostName, string remoteIp, string localIp);
@@ -73,6 +76,20 @@ public class ClientRegistry(ILogger<ClientRegistry> log) : IClientRegistry
     public ClientIdentity? GetIdentity(string connectionId)
     {
         lock (_lock) return _byConnection.GetValueOrDefault(connectionId);
+    }
+
+    public ClientIdentity? Resolve(string connectionId, string[] hostNames, List<string> connectionIds)
+    {
+        lock (_lock)
+        {
+            if (!_byConnection.TryGetValue(connectionId, out var identity)) return null;
+            foreach (var hostName in hostNames)
+            {
+                if (!string.IsNullOrEmpty(hostName) && _byNetworkHost.TryGetValue(new HostKey(identity.Network, hostName), out var target))
+                    connectionIds.Add(target);
+            }
+            return identity;
+        }
     }
 
     public RegistrationResult Register(string connectionId, NetworkKey network, string hostName, string remoteIp, string localIp)

@@ -37,10 +37,11 @@ public sealed class TarGzExtractor : IDisposable
         _extractTask = ExtractLoop(cancel);
     }
 
-    public async ValueTask WriteChunk(byte[] data)
+    // data is copied into the pipe, so the caller may reuse it once this completes
+    public async ValueTask WriteChunk(ReadOnlyMemory<byte> data)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        lock (_sha) _sha.AppendData(data);
+        lock (_sha) _sha.AppendData(data.Span);
         Interlocked.Add(ref _bytesReceived, data.Length);
         await _pipe.Writer.WriteAsync(data);
     }
@@ -71,7 +72,7 @@ public sealed class TarGzExtractor : IDisposable
         {
             await using var gzip = new GZipStream(_pipe.Reader.AsStream(), CompressionMode.Decompress);
             using var tar = new TarReader(gzip, leaveOpen: false);
-            var buf = new byte[TarGzStreamer.ProgressBufferSize];
+            using var buf = BufferPool.Create(TarGzStreamer.ProgressBufferSize);
 
             TarEntry? entry;
             while ((entry = await tar.GetNextEntryAsync(copyData: false, cancel)) != null)
@@ -88,7 +89,7 @@ public sealed class TarGzExtractor : IDisposable
                     case TarEntryType.V7RegularFile:
                         Directory.CreateDirectory(Path.GetDirectoryName(destPath)!);
                         _onFileStart(Path.GetFileName(destPath));
-                        await ExtractFileEntry(destPath, entry, buf, cancel);
+                        await ExtractFileEntry(destPath, entry, buf.AsMemory(), cancel);
                         break;
                     case TarEntryType.SymbolicLink:
                     case TarEntryType.HardLink:
@@ -104,7 +105,7 @@ public sealed class TarGzExtractor : IDisposable
     }
 
     // streams a tar entry's data to disk, incrementing _bytesExtracted per read so progress is smooth
-    private async Task ExtractFileEntry(string destPath, TarEntry entry, byte[] buf, CancellationToken cancel)
+    private async Task ExtractFileEntry(string destPath, TarEntry entry, Memory<byte> buf, CancellationToken cancel)
     {
         await using var dst = File.Open(destPath, FileMode.Create, FileAccess.Write, FileShare.None);
         if (!OperatingSystem.IsWindows()) GrantExecute(dst.SafeFileHandle, entry.Mode);
@@ -112,7 +113,7 @@ public sealed class TarGzExtractor : IDisposable
         int read;
         while ((read = await dataStream.ReadAsync(buf, cancel)) > 0)
         {
-            await dst.WriteAsync(buf.AsMemory(0, read), cancel);
+            await dst.WriteAsync(buf[..read], cancel);
             Interlocked.Add(ref _bytesExtracted, read);
         }
     }

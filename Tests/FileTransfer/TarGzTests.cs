@@ -25,7 +25,7 @@ public class TarGzStreamerTests
 
         var chunks = new List<byte[]>();
         var sha = await TarGzStreamer.Compress([file],
-            (data, _, _) => { chunks.Add(data); return ValueTask.CompletedTask; },
+            (data, _, _) => { chunks.Add(data.ToArray()); return ValueTask.CompletedTask; },
             NoFileStart, CancellationToken.None);
 
         using (Assert.EnterMultipleScope())
@@ -45,7 +45,7 @@ public class TarGzStreamerTests
 
         var chunks = new List<byte[]>();
         await TarGzStreamer.Compress([dir],
-            (data, _, _) => { chunks.Add(data); return ValueTask.CompletedTask; },
+            (data, _, _) => { chunks.Add(data.ToArray()); return ValueTask.CompletedTask; },
             NoFileStart, CancellationToken.None);
 
         // decompress and verify both files are in the archive
@@ -77,7 +77,7 @@ public class TarGzStreamerTests
 
         var chunks = new List<byte[]>();
         await TarGzStreamer.Compress([real, missing],
-            (data, _, _) => { chunks.Add(data); return ValueTask.CompletedTask; },
+            (data, _, _) => { chunks.Add(data.ToArray()); return ValueTask.CompletedTask; },
             NoFileStart, CancellationToken.None);
 
         var entries = await SentArchive.EntryNamesOf(chunks);

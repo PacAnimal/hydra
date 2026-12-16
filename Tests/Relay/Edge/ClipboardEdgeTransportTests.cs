@@ -484,7 +484,7 @@ public class ClipboardEdgeTransportTests : StyxFixtureBase
 
     private static void AssertFileIntact(Arrivals arrivals, byte[] file)
     {
-        var data = arrivals.FileChunks.SelectMany(c => c.Data).ToArray();
+        var data = arrivals.FileChunks.SelectMany(c => c.Data.ToArray()).ToArray();
         using (Assert.EnterMultipleScope())
         {
             Assert.That(arrivals.FileKinds.FirstOrDefault(), Is.EqualTo(MessageKind.FileTransferStart), "Start leads the file");

@@ -2,6 +2,7 @@ using ByteSizeLib;
 using Cathedral.Config;
 using Cathedral.Extensions;
 using Cathedral.Logging;
+using Cathedral.Serialization;
 using Cathedral.Utils;
 using Microsoft.AspNetCore.Connections.Features;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
@@ -68,6 +69,8 @@ public static class StyxRelayExtensions
                     foreach (var property in typeInfo.Properties)
                         property.IsRequired = false;
                 });
+            // a pooled payload, base64 as a byte[] is
+            options.PayloadSerializerOptions.Converters.Add(new SegmentedBufferJsonConverter());
         }).AddMessagePackProtocol(options =>
         {
             // members match in any casing; StyxWireFormatTests pins the encoding

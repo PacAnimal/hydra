@@ -16,7 +16,7 @@
     </PropertyGroup>
 
     <ItemGroup>
-        <PackageReference Include="Cathedral" Version="0.0.501" />
+        <PackageReference Include="Cathedral" Version="0.0.502" />
     </ItemGroup>
 
 </Project>
