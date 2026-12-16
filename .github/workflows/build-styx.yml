@@ -17,6 +17,8 @@ jobs:
       contents: read
       packages: write
     uses: ./.github/workflows/docker-image.yml
+    secrets:
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
     with:
       context: .
       file: Styx/Dockerfile
