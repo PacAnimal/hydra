@@ -15,7 +15,7 @@ namespace Tests.Setup;
 public sealed class TestStyxClient : IStyxClient, IAsyncDisposable
 {
     private HubConnection? _hub;
-    private IDisposable? _registration;
+    private readonly List<IDisposable> _registrations = [];
     private readonly Toggle _disposed = new();
 
     private readonly NotificationQueue<string[]> _peers = new();
@@ -59,7 +59,10 @@ public sealed class TestStyxClient : IStyxClient, IAsyncDisposable
         };
 
         await _hub.StartAsync();
-        _registration = _hub.Register<IStyxClient>(this);
+        // bound by hand, Receive's payload as the byte[] a client of any version binds it as
+        _registrations.Add(_hub.On<string, string, byte[]>(nameof(IStyxClient.Receive), Receive));
+        _registrations.Add(_hub.On<string>(nameof(IStyxClient.Kicked), Kicked));
+        _registrations.Add(_hub.On<string[]>(nameof(IStyxClient.Peers), Peers));
         Server = _hub.CreateHubProxy<IStyxServer>();
     }
 
@@ -118,7 +121,7 @@ public sealed class TestStyxClient : IStyxClient, IAsyncDisposable
     public async Task Drop()
     {
         if (!_disposed.TrySet()) return;
-        _registration?.Dispose();
+        _registrations.ForEach(r => r.Dispose());
         if (_hub != null)
         {
             await _hub.StopAsync();

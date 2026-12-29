@@ -49,11 +49,12 @@ public sealed class TestableSlaveRelay : SlaveRelayConnection
         ClipboardSyncMode clipboardSync = ClipboardSyncMode.Hydra,
         IWindowFocus? windowFocus = null,
         bool invertScrollX = false,
-        bool invertScrollY = false)
+        bool invertScrollY = false,
+        ICursor? cursor = null)
         : this(MakeShared(worldState, screenSaverSync, trackerClock), clipboard, cursorHider, screenSaverSync,
             dormancy ?? new DormancyState(NullLogger<DormancyState>.Instance), screens ?? new FakeScreenDetector(), new NullPlatformOutput(),
             selectionDetector ?? new NullFileSelectionDetector(), osd ?? new NullOsdNotification(), fileTransfer: fileTransfer, log: log, clock: clock,
-            clipboardSync: clipboardSync, windowFocus: windowFocus, invertScrollX: invertScrollX, invertScrollY: invertScrollY)
+            clipboardSync: clipboardSync, windowFocus: windowFocus, invertScrollX: invertScrollX, invertScrollY: invertScrollY, cursor: cursor)
     { }
 
     // ActivityTracker and SlaveRelayConnection must share the same WorldState — chaining lets us build it once
@@ -74,7 +75,8 @@ public sealed class TestableSlaveRelay : SlaveRelayConnection
         ClipboardSyncMode clipboardSync = ClipboardSyncMode.Hydra,
         IWindowFocus? windowFocus = null,
         bool invertScrollX = false,
-        bool invertScrollY = false)
+        bool invertScrollY = false,
+        ICursor? cursor = null)
         : base(
             TransitionTestHelper.Profile("slave", new HydraConfig
             {
@@ -92,7 +94,7 @@ public sealed class TestableSlaveRelay : SlaveRelayConnection
             screenSaverSync ?? new NullScreenSaverSync(),
             clipboard ?? new NullClipboardSync(),
             fileTransfer ?? FileTransferService.Null(), selectionDetector, osd,
-            deps.Tracker, dormancy, clock, windowFocus)
+            deps.Tracker, dormancy, clock, windowFocus, cursor: cursor)
     {
         Tracker = deps.Tracker;
         Dormancy = new DrainingDormancy(dormancy, ClipboardIdle);

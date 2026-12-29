@@ -7,6 +7,7 @@ public sealed class FakeScreenSaverSync : IScreenSaverSync
     public bool LockScreenCalled;
     public bool ResetIdleTimerCalled;
     public int WakeDisplayCount;
+    public int WakeDisplayIfAsleepCount;
 
     public event Action? ScreensaverActivated;
     public event Action? ScreensaverDeactivated;
@@ -20,4 +21,5 @@ public sealed class FakeScreenSaverSync : IScreenSaverSync
     public void LockScreen() => LockScreenCalled = true;
     public void ResetIdleTimer() => ResetIdleTimerCalled = true;
     public void WakeDisplay() => WakeDisplayCount++;
+    public void WakeDisplayIfAsleep() => WakeDisplayIfAsleepCount++;
 }

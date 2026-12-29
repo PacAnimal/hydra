@@ -25,4 +25,12 @@ public static class TestMessages
 
     public static byte[] Chunk(int n, int bytes = 8) =>
         MessageSerializer.Encode(MessageKind.FileTransferChunk, new FileTransferChunkMessage(n, new byte[bytes]));
+
+    // opaque bytes for the relay to carry, no two neighbours alike, so a shifted or truncated copy never matches
+    public static byte[] Opaque(int length)
+    {
+        var bytes = new byte[length];
+        for (var i = 0; i < length; i++) bytes[i] = (byte)(i * 31 + 7);
+        return bytes;
+    }
 }

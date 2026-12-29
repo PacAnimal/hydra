@@ -4,7 +4,7 @@ using System.Text;
 
 namespace Hydra.Platform.Linux;
 
-public sealed class XorgClipboardSync : IClipboardSync, IDisposable
+public sealed class XorgClipboardSync : ILinuxClipboard, IDisposable
 {
     // the most one INCR chunk carries
     private const int IncrChunkBytes = 256 * 1024;
@@ -33,6 +33,7 @@ public sealed class XorgClipboardSync : IClipboardSync, IDisposable
     private readonly nint _atomTextHtml;
     private readonly nint _atomPasswordHint;    // KDE's mark of a password manager's copy
     private readonly nint _atomStamp;           // our own property, appended to for a server timestamp
+    private readonly Dictionary<string, nint> _fileAtoms; // FileClipboard.Offered's
 
     // what the password hint holds for a concealed copy
     private static readonly byte[] PasswordHintSecret = "secret"u8.ToArray();
@@ -42,6 +43,9 @@ public sealed class XorgClipboardSync : IClipboardSync, IDisposable
     // has just taken is never answered with ours
     private readonly Lock _dataLock = new();
     private ClipboardSnapshot? _ownedClipboard;
+    private CopiedFiles? _ownedFiles;           // Hydra's file write, which _ownedClipboard is not then
+    private long _fileFetches;
+    private Dictionary<nint, byte[]>? _ownedOffer; // a restored offer, by target, which neither of the others is then
     private string? _ownedPrimaryText;
     // CLIPBOARD's change counter: moved by each of Hydra's own writes and each other client's taking of it, an owner
     // taking it again (an identical re-copy) among them, which XFixes reports. Set once XFixes is known
@@ -116,6 +120,7 @@ public sealed class XorgClipboardSync : IClipboardSync, IDisposable
         _atomTextHtml = NativeMethods.XInternAtom(_display, "text/html", false);
         _atomPasswordHint = NativeMethods.XInternAtom(_display, "x-kde-passwordManagerHint", false);
         _atomStamp = NativeMethods.XInternAtom(_display, "HYDRA_STAMP", false);
+        _fileAtoms = FileClipboard.Offered.ToDictionary(type => type, type => NativeMethods.XInternAtom(_display, type, false));
         for (var i = 0; i < ReadProperties; i++)
             _readProperties[i] = NativeMethods.XInternAtom(_display, $"HYDRA_READ_{i}", false);
         _readProperty = _readProperties[0];
@@ -161,8 +166,8 @@ public sealed class XorgClipboardSync : IClipboardSync, IDisposable
     }
 
     // CLIPBOARD as another client holds it, every target it lists against one owner and timestamp; nothing while we own
-    // it, so our own write is never synced back, and nothing echo-filtered: what another client holds is its copy, even
-    // when it equals Hydra's last write. A copy made during the read is read again, once
+    // it (but files for a file write), so our own write is never synced back, and nothing echo-filtered: what another
+    // client holds is its copy, even when it equals Hydra's last write. A copy made during the read is read again, once
     public ClipboardRead ReadAll()
     {
         lock (_getLock)
@@ -173,7 +178,8 @@ public sealed class XorgClipboardSync : IClipboardSync, IDisposable
     private ClipboardRead? ReadAllOnce()
     {
         var owner = NativeMethods.XGetSelectionOwner(_display, _atomClipboard);
-        if (owner == _window || owner == nint.Zero) return ClipboardRead.Empty;
+        if (owner == _window) return OwnsFiles() ? ClipboardRead.Files : ClipboardRead.Empty;
+        if (owner == nint.Zero) return ClipboardRead.Empty;
         // an owner that refuses TARGETS is asked for its text alone, UTF8_STRING then STRING
         if (ReadSelection(_atomClipboard, _atomTargets) is not { } listed)
         {
@@ -184,6 +190,9 @@ public sealed class XorgClipboardSync : IClipboardSync, IDisposable
         var targets = Atoms(listed.Data);
         var taken = TakenAt();
         var stamp = targets.Contains(_atomTimestamp) ? ReadStamp() : null;
+        // a file copy reads as files alone, as on macOS and Windows
+        if (FileClipboard.IsFiles(FileReader(targets)))
+            return NativeMethods.XGetSelectionOwner(_display, _atomClipboard) == owner && SameTaking(stamp, taken) ? ClipboardRead.Files : null;
         var text = targets.Contains(_atomUtf8String) ? ReadSelection(_atomClipboard, _atomUtf8String)
             : targets.Contains(NativeMethods.XA_STRING) ? ReadSelection(_atomClipboard, NativeMethods.XA_STRING) : null;
         var image = targets.Contains(_atomImagePng) ? ReadSelection(_atomClipboard, _atomImagePng)?.Data : null;
@@ -192,8 +201,124 @@ public sealed class XorgClipboardSync : IClipboardSync, IDisposable
         if (NativeMethods.XGetSelectionOwner(_display, _atomClipboard) != owner) return null;
         if (!SameTaking(stamp, taken)) return null;
 
-        return new ClipboardRead(text?.DecodeText(), image, html, null, hint.AsSpan().SequenceEqual(PasswordHintSecret));
+        var decoded = text?.DecodeText();
+        if (FileClipboard.IsNautilus(decoded)) return ClipboardRead.Files;
+        return new ClipboardRead(decoded, image, html, null, hint.AsSpan().SequenceEqual(PasswordHintSecret));
     }
+
+    // another client's file copy, against one owner, its text read only when it has no file types; null while Hydra
+    // owns CLIPBOARD
+    public CopiedFiles? ReadFiles()
+    {
+        lock (_getLock)
+        {
+            var owner = NativeMethods.XGetSelectionOwner(_display, _atomClipboard);
+            if (owner == _window || owner == nint.Zero) return null;
+            if (ReadSelection(_atomClipboard, _atomTargets) is not { } listed) return null;
+            var files = FileClipboard.Read(FileReader(Atoms(listed.Data)));
+            if (NativeMethods.XGetSelectionOwner(_display, _atomClipboard) != owner)
+                throw new ClipboardUnreadableException("the clipboard changed while its files were read");
+            return files;
+        }
+    }
+
+    public bool WriteFiles(IReadOnlyList<string> paths, bool cut)
+    {
+        Own(_atomClipboard, () =>
+        {
+            _ownedClipboard = null;
+            _ownedFiles = new CopiedFiles(paths, cut);
+            _ownedOffer = null;
+        });
+        return true;
+    }
+
+    public long? FileFetches() => Interlocked.Read(ref _fileFetches);
+
+    // whether the clipboard holds files: Hydra's file write, or another client's file copy, never reading an image
+    public bool HasFileClipboard() => ClipboardUtils.Known(() => OwnsFiles() || ReadFiles() != null);
+
+    // the targets about the selection itself, never its content, and the text targets whose answer is typed apart from
+    // their name (UTF8_STRING carries that text), since a restore serves each target's bytes typed as the target
+    private static readonly HashSet<string> NotServedBack =
+        new(["TARGETS", "TIMESTAMP", "MULTIPLE", "SAVE_TARGETS", "DELETE", "TEXT", "COMPOUND_TEXT"], StringComparer.Ordinal);
+
+    // every content target the owner lists, text first, read against one owner, Hydra's own write as any other's; a
+    // target the owner refuses is left out, as is one it fails to answer unless that is its text (the copy as the sync
+    // reads it) or the only kind it has; an owner that refuses TARGETS is asked for its text alone
+    public ClipboardOffer TakeOffer()
+    {
+        lock (_getLock)
+        {
+            var owner = NativeMethods.XGetSelectionOwner(_display, _atomClipboard);
+            if (owner == nint.Zero) return ClipboardOffer.None;
+            var listed = ReadSelection(_atomClipboard, _atomTargets) is { } targets
+                ? Atoms(targets.Data).Distinct().Select(atom => new KeyValuePair<nint, string?>(atom, AtomName(atom)))
+                : [new(_atomUtf8String, "UTF8_STRING")];
+            var types = new List<KeyValuePair<string, byte[]>>();
+            var failed = false;
+            foreach (var (atom, name) in listed.Where(target => target.Value != null && !NotServedBack.Contains(target.Value))
+                         .OrderBy(target => WaylandMime.Text.Contains(target.Value) ? 0 : 1))
+            {
+                try
+                {
+                    if (ReadSelection(_atomClipboard, atom) is { } read) types.Add(new(name!, read.Data));
+                }
+                catch (ClipboardUnreadableException) when (!WaylandMime.Text.Contains(name))
+                {
+                    failed = true;
+                }
+            }
+            if (failed && types.Count == 0) throw new ClipboardUnreadableException("the clipboard's owner answered for none of its types");
+            if (NativeMethods.XGetSelectionOwner(_display, _atomClipboard) != owner)
+                throw new ClipboardUnreadableException("the clipboard changed while its offer was read");
+            return ClipboardOffer.Of(types);
+        }
+    }
+
+    public bool RestoreOffer(ClipboardOffer offer)
+    {
+        if (offer.Types.Count == 0)
+        {
+            SetClipboard(ClipboardSnapshot.Placeholder);
+            return true;
+        }
+        var targets = offer.Types.ToDictionary(type => NativeMethods.XInternAtom(_display, type.Key, false), type => type.Value);
+        Own(_atomClipboard, () =>
+        {
+            _ownedClipboard = null;
+            _ownedFiles = null;
+            _ownedOffer = targets;
+        });
+        return true;
+    }
+
+    private string? AtomName(nint atom)
+    {
+        var name = NativeMethods.XGetAtomName(_display, atom);
+        if (name == nint.Zero) return null;
+        try
+        {
+            return Marshal.PtrToStringUTF8(name);
+        }
+        finally
+        {
+            _ = NativeMethods.XFree(name);
+        }
+    }
+
+    private bool OwnsFiles()
+    {
+        lock (_dataLock)
+            return _ownedFiles != null;
+    }
+
+    // the file types an owner listed and its UTF-8 text, each read as it is asked for; under _getLock
+    private Func<string, byte[]?> FileReader(nint[] targets) => type =>
+    {
+        var atom = type == FileClipboard.Text ? _atomUtf8String : _fileAtoms.GetValueOrDefault(type);
+        return atom != nint.Zero && targets.Contains(atom) ? ReadSelection(_atomClipboard, atom)?.Data : null;
+    };
 
     // a 32-bit property's items, which Xlib hands back as longs
     private static nint[] Atoms(byte[] data) => MemoryMarshal.Cast<byte, nint>(data).ToArray();
@@ -231,7 +356,7 @@ public sealed class XorgClipboardSync : IClipboardSync, IDisposable
     public bool CanUseEchoFallback()
     {
         lock (_dataLock)
-            return _ownedClipboard != null;
+            return _ownedClipboard != null || _ownedFiles != null || _ownedOffer != null;
     }
 
     // X11 keeps no counter, so this one moves on Hydra's own writes, on XFixes' owner notices, and on an owner change
@@ -267,7 +392,12 @@ public sealed class XorgClipboardSync : IClipboardSync, IDisposable
     public ClipboardSnapshot SetClipboard(ClipboardSnapshot contents)
     {
         // the snapshot is the authoritative new clipboard — replace all owned representations
-        Own(_atomClipboard, () => _ownedClipboard = contents);
+        Own(_atomClipboard, () =>
+        {
+            _ownedClipboard = contents;
+            _ownedFiles = null;
+            _ownedOffer = null;
+        });
 
         if (contents.PrimaryText is { } primaryText) SetPrimaryText(primaryText);
         return contents;
@@ -284,7 +414,8 @@ public sealed class XorgClipboardSync : IClipboardSync, IDisposable
                 _wroteAt = _counter.Own(_window);
             }
         }
-        _ = NativeMethods.XFlush(_display);
+        // synced, not flushed: once the write returns, another client (a file manager pasting it) sees Hydra as the owner
+        _ = NativeMethods.XSync(_display, false);
     }
 
     public void Dispose()
@@ -342,6 +473,8 @@ public sealed class XorgClipboardSync : IClipboardSync, IDisposable
                         if (sel == _atomClipboard)
                         {
                             _ownedClipboard = null;
+                            _ownedFiles = null;
+                            _ownedOffer = null;
                             if (_fixesEventBase < 0) NoteOwner();
                         }
                         else if (sel == NativeMethods.XA_PRIMARY) _ownedPrimaryText = null;
@@ -405,10 +538,14 @@ public sealed class XorgClipboardSync : IClipboardSync, IDisposable
     private nint WriteTargetToProperty(nint selection, nint requestor, nint target, nint property)
     {
         ClipboardSnapshot? clipboard;
+        CopiedFiles? files;
+        Dictionary<nint, byte[]>? offer;
         string? text;
         lock (_dataLock)
         {
             clipboard = selection == _atomClipboard ? _ownedClipboard : null;
+            files = selection == _atomClipboard ? _ownedFiles : null;
+            offer = selection == _atomClipboard ? _ownedOffer : null;
             text = selection == NativeMethods.XA_PRIMARY ? _ownedPrimaryText : clipboard?.Text;
         }
 
@@ -423,10 +560,21 @@ public sealed class XorgClipboardSync : IClipboardSync, IDisposable
             if (clipboard?.ImagePng != null) atoms.Add(_atomImagePng);
             if (clipboard?.Html != null) atoms.Add(_atomTextHtml);
             if (hinted) atoms.Add(_atomPasswordHint);
+            if (files != null) atoms.AddRange(_fileAtoms.Values);
+            if (offer != null) atoms.AddRange(offer.Keys.Where(atom => atom != _atomTargets));
 
             _ = NativeMethods.XChangeProperty(_display, requestor, property,
                 NativeMethods.XA_ATOM, 32, NativeMethods.PropModeReplace, atoms.ToArray(), atoms.Count);
             return property;
+        }
+
+        // a restored offer serves its bytes as they were read, each as its own type
+        if (offer != null) return offer.TryGetValue(target, out var served) ? ServeBytes(requestor, property, target, served) : nint.Zero;
+
+        if (files != null && _fileAtoms.FirstOrDefault(file => file.Value == target).Key is { } type)
+        {
+            if (FileClipboard.Pasted(type)) Interlocked.Increment(ref _fileFetches);
+            return ServeBytes(requestor, property, target, FileClipboard.Serve(type, files.Paths, files.Cut)!);
         }
 
         if (target == _atomPasswordHint)

@@ -21,7 +21,7 @@
 | **Network-aware profile switching** | ✅ | ❌ | ❌ | ❌ | ❌ |
 | **Cross-layout keyboard (types 'å' correctly on a US slave)** | ✅ | ❌ | ❌ | ❌ | ❌ |
 | **Headless Linux / Raspberry Pi forwarder (no display server)** | ✅ | ❌ | ❌ | ❌ | ❌ |
-| Cross-machine file transfer | ✅ macOS + Windows | ✅ Windows + macOS | ❌ | ❌ | ❌ |
+| Cross-machine file transfer | ✅ macOS + Windows + Linux | ✅ Windows + macOS | ❌ | ❌ | ❌ |
 | Clipboard sync (text, rich text, images) | ✅ | ✅ | ✅ | partial | partial |
 | Active development (2026) | ✅ | ✅ | ✅ | partial | ❌ |
 
@@ -154,7 +154,7 @@ All hotkeys use **Ctrl+Alt+Super** (Super = ⌘ on macOS, Win key on Windows), a
 |--------|--------|
 | `Ctrl+Alt+Super+K` | Toggle cursor lock — pin to current screen, or release to roam freely |
 | `Ctrl+Alt+Super+M` | Toggle relative mouse mode on the current remote screen (useful for games) |
-| `Ctrl+Alt+Super+C` | Copy selected files/folders to Hydra's cross-machine clipboard (macOS, Windows) |
+| `Ctrl+Alt+Super+C` | Copy selected files/folders to Hydra's cross-machine clipboard (macOS, Windows, Linux) |
 | `Ctrl+Alt+Super+V` | Paste previously copied files to the current machine |
 | `Ctrl+Alt+Super+Arrow` | Jump to the next screen that way, on any machine |
 
@@ -179,7 +179,7 @@ The easiest way to set up multi-machine layouts, Styx relay configs, and network
 - Full keyboard forwarding including dead keys and special characters — resolved on the master using its keyboard layout
 - Mouse button and scroll forwarding
 - **Clipboard sync** — text, rich text and images synced automatically when switching machines (all platforms), plus Linux's middle-click selection. Can be turned off per machine
-- **File transfer** — cross-machine copy/paste of files and folders via hotkey (macOS and Windows)
+- **File transfer** — cross-machine copy/paste of files and folders via hotkey (macOS, Windows and Linux)
 - **Media key forwarding** — volume, playback, brightness keys forwarded to the active machine
 - **Screensaver sync** — activating the screensaver on the master locks all connected slaves
 - **Windows login screen support** — installed as a system service, Hydra stays active on the lock and login screens

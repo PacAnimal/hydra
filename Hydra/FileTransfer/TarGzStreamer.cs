@@ -1,6 +1,7 @@
 using System.Formats.Tar;
 using System.IO.Compression;
 using System.Security.Cryptography;
+using Cathedral.Utils;
 
 namespace Hydra.FileTransfer;
 
@@ -10,36 +11,19 @@ public static class TarGzStreamer
     // same ordered connection used by keyboard and mouse input. FileTransferService awaits each send.
     public static readonly int ChunkSize = 256 * 1024;
     public const int ProgressBufferSize = 256 * 1024; // shared by sender (ByteCountingStream) and receiver (ExtractFileEntry)
+    private const int EndOfArchiveBytes = 2 * 512; // two zero records
 
-    // estimates total uncompressed bytes across all files and directories
-    public static long ComputeTotalBytes(List<string> paths)
-    {
-        long total = 0;
-        foreach (var path in paths)
-        {
-            if (Directory.Exists(path))
-            {
-                foreach (var file in Directory.EnumerateFiles(path, "*", SearchOption.AllDirectories))
-                {
-                    try { total += new FileInfo(file).Length; }
-                    catch (IOException) { /* skip inaccessible */ }
-                    catch (UnauthorizedAccessException) { /* skip inaccessible */ }
-                }
-            }
-            else if (File.Exists(path))
-            {
-                try { total += new FileInfo(path).Length; }
-                catch (IOException) { /* skip inaccessible */ }
-                catch (UnauthorizedAccessException) { /* skip inaccessible */ }
-            }
-        }
-        return total;
-    }
+    // total uncompressed bytes of every regular file a transfer of paths sends
+    public static long ComputeTotalBytes(List<string> paths) =>
+        SourceTree.Walk(paths).Where(e => !e.IsDirectory).Sum(e => e.Status.Size);
 
     // creates a tar.gz stream from paths, calls onChunk for each bounded chunk of compressed output.
-    // onChunk receives (compressedData, sequenceNumber, uncompressedBytesWrittenSoFar).
-    // returns SHA-256 hash of all compressed bytes (same data the receiver will hash).
-    public static async Task<byte[]> Compress(List<string> paths, Func<byte[], int, long, ValueTask> onChunk, Action<string> onFileStart, CancellationToken cancel)
+    // onChunk receives (compressedData, sequenceNumber, uncompressedBytesWrittenSoFar); compressedData is reused for the
+    // next chunk, so onChunk is done with it once its task completes.
+    // returns SHA-256 hash of all compressed bytes (same data the receiver will hash). what is not sent (a link, a FIFO,
+    // a file gone or unreadable) is named to onSkipped with why.
+    public static async Task<byte[]> Compress(List<string> paths, Func<ReadOnlyMemory<byte>, int, long, ValueTask> onChunk, Action<string> onFileStart,
+        CancellationToken cancel, Action<string, string>? onSkipped = null)
     {
         var progress = new StreamProgress();
         await using var chunker = new ChunkingWriteStream(ChunkSize, data => onChunk(data, progress.Sequence++, progress.UncompressedWritten));
@@ -50,17 +34,21 @@ public static class TarGzStreamer
             // before each write so onChunk (which fires inside gzip.WriteAsync) reads current bytes.
             await using var counter = new ByteCountingStream(gzip, n => progress.UncompressedWritten = n);
             await using var tar = new TarWriter(counter, TarEntryFormat.Gnu, leaveOpen: true);
-            foreach (var path in paths)
+            var empty = true;
+            foreach (var entry in SourceTree.Walk(paths, onSkipped))
             {
                 cancel.ThrowIfCancellationRequested();
-                if (Directory.Exists(path))
-                    await AddDirectory(tar, path, onFileStart, cancel);
-                else if (File.Exists(path))
+                if (entry.IsDirectory)
+                    await tar.WriteEntryAsync(new GnuTarEntry(TarEntryType.Directory, entry.EntryName), cancel);
+                else
                 {
-                    onFileStart(Path.GetFileName(path));
-                    await AddFile(tar, path, Path.GetFileName(path), cancel);
+                    onFileStart(entry.Name);
+                    if (!await AddFile(tar, entry, onSkipped, cancel)) continue;
                 }
+                empty = false;
             }
+            // TarWriter ends only an archive it wrote entries to, and a reader takes one with no end as truncated
+            if (empty) await counter.WriteAsync(new byte[EndOfArchiveBytes], cancel);
             // dispose tar first to flush trailing blocks into gzip
         }
         // gzip is now disposed — all compressed bytes have been written to chunker
@@ -78,55 +66,29 @@ public static class TarGzStreamer
         public long UncompressedWritten { get; set; }
     }
 
-    private static async Task AddDirectory(TarWriter tar, string dirPath, Action<string> onFileStart, CancellationToken cancel)
+    // owns the file's stream, so a write that throws (a cancelled transfer, most commonly) cannot leak it: TarWriter's own
+    // string-path overload disposes its stream only after a write that returned, and a leaked handle blocks deleting the
+    // file on Windows. false when the file could not be opened, and so was skipped
+    private static async Task<bool> AddFile(TarWriter tar, SourceEntry file, Action<string, string>? onSkipped, CancellationToken cancel)
     {
-        var parent = Path.GetDirectoryName(dirPath) ?? dirPath;
-
-        // add the root dir entry itself so empty folders are preserved in the archive
-        var rootEntry = Path.GetRelativePath(parent, dirPath).Replace('\\', '/') + "/";
-        await tar.WriteEntryAsync(new GnuTarEntry(TarEntryType.Directory, rootEntry), cancel);
-
-        // enumerate all subdirectories so empty ones get explicit entries in the archive
-        foreach (var dir in Directory.EnumerateDirectories(dirPath, "*", SearchOption.AllDirectories))
+        FileStream stream;
+        try { stream = file.OpenRead(); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            cancel.ThrowIfCancellationRequested();
-            var entryName = Path.GetRelativePath(parent, dir).Replace('\\', '/') + "/";
-            await tar.WriteEntryAsync(new GnuTarEntry(TarEntryType.Directory, entryName), cancel);
+            onSkipped?.Invoke(file.EntryName, e.Message);
+            return false;
         }
-
-        foreach (var file in Directory.EnumerateFiles(dirPath, "*", SearchOption.AllDirectories))
+        await using (stream)
         {
-            cancel.ThrowIfCancellationRequested();
-            var entryName = Path.GetRelativePath(parent, file).Replace('\\', '/');
-            onFileStart(Path.GetFileName(file));
-            await AddFile(tar, file, entryName, cancel);
-        }
-    }
-
-    // TarWriter's own string-path overload opens its FileStream internally and only disposes it AFTER
-    // WriteEntryAsync returns successfully — if that write throws (a cancelled transfer, most commonly),
-    // the stream leaks. Windows locks are strict enough that a leaked read handle blocks deleting the
-    // file afterward; POSIX tolerates it silently. Own the stream ourselves so a cancelled write can't
-    // leak it, regardless of how the write completes.
-    private static async Task AddFile(TarWriter tar, string filePath, string entryName, CancellationToken cancel)
-    {
-        FileStream? stream = null;
-        try
-        {
-            stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read, bufferSize: 1, FileOptions.Asynchronous);
-            var entry = new GnuTarEntry(TarEntryType.RegularFile, entryName)
+            var entry = new GnuTarEntry(TarEntryType.RegularFile, file.EntryName)
             {
                 DataStream = stream,
-                ModificationTime = new DateTimeOffset(File.GetLastWriteTimeUtc(filePath), TimeSpan.Zero),
+                ModificationTime = new DateTimeOffset(file.Status.LastWriteTimeUtc, TimeSpan.Zero),
             };
+            if (file.Mode is { } mode) entry.Mode = mode;
             await tar.WriteEntryAsync(entry, cancel);
         }
-        catch (IOException) { /* skip inaccessible */ }
-        catch (UnauthorizedAccessException) { /* skip inaccessible */ }
-        finally
-        {
-            if (stream != null) await stream.DisposeAsync();
-        }
+        return true;
     }
 
     // write-only stream that buffers incoming bytes into ProgressBufferSize chunks and reports the
@@ -135,7 +97,7 @@ public static class TarGzStreamer
     internal sealed class ByteCountingStream(Stream inner, Action<long> onCount) : Stream
     {
         private long _total;
-        private readonly byte[] _buf = new byte[ProgressBufferSize];
+        private readonly BufferPool _buf = BufferPool.Create(ProgressBufferSize);
         private int _pos;
 
         public override bool CanRead => false;
@@ -153,7 +115,7 @@ public static class TarGzStreamer
             while (src.Length > 0)
             {
                 var toCopy = Math.Min(_buf.Length - _pos, src.Length);
-                src[..toCopy].CopyTo(_buf.AsSpan(_pos));
+                src[..toCopy].CopyTo(_buf.AsSpan()[_pos..]);
                 _pos += toCopy;
                 src = src[toCopy..];
                 if (_pos == _buf.Length) FlushBuffer();
@@ -169,7 +131,7 @@ public static class TarGzStreamer
             while (src.Length > 0)
             {
                 var toCopy = Math.Min(_buf.Length - _pos, src.Length);
-                src[..toCopy].CopyTo(_buf.AsMemory(_pos));
+                src[..toCopy].CopyTo(_buf.Slice(_pos));
                 _pos += toCopy;
                 src = src[toCopy..];
                 if (_pos == _buf.Length) await FlushBufferAsync(cancellationToken);
@@ -181,7 +143,7 @@ public static class TarGzStreamer
             if (_pos == 0) return;
             _total += _pos;
             onCount(_total);
-            inner.Write(_buf, 0, _pos);
+            inner.Write(_buf.SliceReadOnlySpan(0, _pos));
             _pos = 0;
         }
 
@@ -190,22 +152,38 @@ public static class TarGzStreamer
             if (_pos == 0) return;
             _total += _pos;
             onCount(_total);
-            await inner.WriteAsync(_buf.AsMemory(0, _pos), cancel);
+            await inner.WriteAsync(_buf.SliceReadOnlyMemory(0, _pos), cancel);
             _pos = 0;
         }
 
         public override void Flush() { FlushBuffer(); inner.Flush(); }
         public override async Task FlushAsync(CancellationToken cancellationToken) { await FlushBufferAsync(cancellationToken); await inner.FlushAsync(cancellationToken); }
 
-        protected override void Dispose(bool disposing) { if (disposing) { FlushBuffer(); inner.Dispose(); } base.Dispose(disposing); }
-        public override async ValueTask DisposeAsync() { await FlushBufferAsync(CancellationToken.None); await inner.DisposeAsync(); await base.DisposeAsync(); }
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                FlushBuffer();
+                inner.Dispose();
+                _buf.Dispose();
+            }
+            base.Dispose(disposing);
+        }
+
+        public override async ValueTask DisposeAsync()
+        {
+            await FlushBufferAsync(CancellationToken.None);
+            await inner.DisposeAsync();
+            await base.DisposeAsync();
+        }
     }
 
-    // write-only stream that accumulates bytes and fires a callback for each full chunk, hashing what it hands out
-    internal sealed class ChunkingWriteStream(int chunkSize, Func<byte[], ValueTask> onChunk) : Stream
+    // write-only stream that accumulates bytes and fires a callback for each full chunk, hashing what it hands out; every
+    // chunk is the one buffer, refilled once the callback's task completes
+    internal sealed class ChunkingWriteStream(int chunkSize, Func<ReadOnlyMemory<byte>, ValueTask> onChunk) : Stream
     {
         private readonly IncrementalHash _sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        private byte[] _buffer = new byte[chunkSize];
+        private readonly BufferPool _buffer = BufferPool.Create(chunkSize);
         private int _pos;
 
         // SHA-256 of every chunk handed to onChunk so far
@@ -238,7 +216,7 @@ public static class TarGzStreamer
             {
                 var canFit = chunkSize - _pos;
                 var toCopy = Math.Min(canFit, remaining);
-                buffer.Slice(srcOffset, toCopy).CopyTo(_buffer.AsMemory(_pos));
+                buffer.Slice(srcOffset, toCopy).CopyTo(_buffer.Slice(_pos));
                 _pos += toCopy;
                 srcOffset += toCopy;
                 remaining -= toCopy;
@@ -250,32 +228,24 @@ public static class TarGzStreamer
         // flush any remaining bytes as a final (possibly partial) chunk
         public async Task FlushFinal()
         {
-            if (_pos > 0)
-            {
-                var chunk = new byte[_pos];
-                Array.Copy(_buffer, chunk, _pos);
-                _pos = 0;
-                await Emit(chunk);
-            }
+            if (_pos > 0) await FlushChunk();
         }
 
         private async Task FlushChunk()
         {
-            var chunk = _buffer;
-            _buffer = new byte[chunkSize];
+            var chunk = _buffer.Slice(0, _pos);
             _pos = 0;
-            await Emit(chunk);
-        }
-
-        private ValueTask Emit(byte[] chunk)
-        {
-            _sha.AppendData(chunk);
-            return onChunk(chunk);
+            _sha.AppendData(chunk.Span);
+            await onChunk(chunk);
         }
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) _sha.Dispose();
+            if (disposing)
+            {
+                _sha.Dispose();
+                _buffer.Dispose();
+            }
             base.Dispose(disposing);
         }
     }

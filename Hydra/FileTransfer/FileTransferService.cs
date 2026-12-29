@@ -426,9 +426,10 @@ public sealed class FileTransferService : IDisposable
 
     private async Task HandleFileTransferChunk(string sourceHost, ReadOnlyMemory<byte> body)
     {
-        var chunk = body.ParseMessage<FileTransferChunkMessage>(_log, sourceHost);
-        if (chunk == null) return;
-        var (sequence, data) = (chunk.Sequence, chunk.Data);
+        // its data is pooled, and the extractor copies it before this returns
+        using var chunk = body.ParseMessage<PooledFileTransferChunkMessage>(_log, sourceHost);
+        if (chunk?.Data is not { } data) return;
+        var sequence = chunk.Sequence;
         ReceiverTransfer? receiver;
         lock (_lock) receiver = _receiver;
         if (receiver?.Extractor == null) return;
@@ -438,7 +439,7 @@ public sealed class FileTransferService : IDisposable
             return;
         }
 
-        try { await receiver.Extractor.WriteChunk(data); }
+        try { await receiver.Extractor.WriteChunk(data.AsReadOnlyMemory()); }
         catch (Exception e) when (e is InvalidOperationException or ObjectDisposedException) { return; } // pipe completed (cleanup raced with this chunk)
         receiver.TouchWatchdog();
         var extracted = receiver.Extractor.BytesExtracted;
@@ -670,6 +671,7 @@ public sealed class FileTransferService : IDisposable
         var (paths, names, totalBytes, startTimestamp) = prepared;
         var cancel = claim.Token;
         long totalSent = 0;
+        var skipped = 0;
         try
         {
             // a send cancelled before it began must not open a stream its abort has already closed
@@ -690,7 +692,15 @@ public sealed class FileTransferService : IDisposable
             }, name =>
             {
                 if (OwnsSendSlot(claim)) _dialog.SetCurrentFile(name);
-            }, cancel);
+            }, cancel, (entry, why) =>
+            {
+                skipped++;
+                if (_log.IsEnabled(LogLevel.Debug))
+                    _log.LogDebug(LogEvents.FilePaths, "Not sent: {Entry} ({Why})", entry, why);
+            });
+
+            if (skipped > 0 && _log.IsEnabled(LogLevel.Information))
+                _log.LogInformation("Not sent: {Count} {Entries} that are links, special files or unreadable", skipped, Pluralize.Of(skipped, "entry", "entries"));
 
             relay.Send(targetHost, MessageKind.FileTransferDone, new FileTransferDoneMessage(totalSent, sha));
             if (_log.IsEnabled(LogLevel.Information))
@@ -731,6 +741,7 @@ public sealed class FileTransferService : IDisposable
             }
 
             _dropTargetResolver.MoveToDestination(receiver.TempDir!, receiver.DestFolder!);
+            receiver.Delivered = true;
             CleanupReceiver(receiver);
             _dialog.ShowCompleted();
             if (_log.IsEnabled(LogLevel.Information))
@@ -773,14 +784,18 @@ public sealed class FileTransferService : IDisposable
         lock (_lock) { existing = _receiver; _receiver = newReceiver; }
         if (existing != null) CleanupReceiver(existing);
         var tempDir = TransferTempDir();
-        CleanupTempDir(tempDir);
         var cts = newReceiver.Cts;
         cts.Token.Register(() => CleanupTempDir(tempDir));
 
         var extractor = new TarGzExtractor(tempDir, name => { if (OwnsReceive(newReceiver)) _dialog.SetCurrentFile(name); }, cts.Token);
         lock (_lock)
         {
-            if (_receiver != newReceiver) { extractor.Dispose(); return; }
+            if (_receiver != newReceiver)
+            {
+                extractor.Dispose();
+                _dropTargetResolver.Discard(destFolder);
+                return;
+            }
             var recv = _receiver!;
             recv.Extractor = extractor;
             recv.TempDir = tempDir;
@@ -795,7 +810,7 @@ public sealed class FileTransferService : IDisposable
         }
     }
 
-    private static void CleanupReceiver(ReceiverTransfer receiver, bool fromWatchdog = false)
+    private void CleanupReceiver(ReceiverTransfer receiver, bool fromWatchdog = false)
     {
         if (receiver.Watchdog is { } watchdog)
         {
@@ -808,6 +823,8 @@ public sealed class FileTransferService : IDisposable
         receiver.Dispose();
         if (receiver.TempDir != null)
             CleanupTempDir(receiver.TempDir);
+        if (receiver is { DestFolder: { } dest, Delivered: false })
+            _dropTargetResolver.Discard(dest);
     }
 
     private void SendAbort(IRelaySender relay, string host, string reason) =>
@@ -825,7 +842,21 @@ public sealed class FileTransferService : IDisposable
         catch { /* best effort */ }
     }
 
-    private static string TransferTempDir() => Path.Combine(Path.GetTempPath(), "hydra", "transfer");
+    private const string TransferTempPrefix = "hydra-transfer-";
+
+    // one untouched this long is what a receive killed midway left, never one another Hydra of this user is filling
+    internal static readonly TimeSpan StaleTransferAge = TimeSpan.FromDays(1);
+
+    // a fresh folder only this user can reach (0700 on Unix), never a shared path another user could plant a link at.
+    // stale ones are removed first; links, and folders this user cannot remove (another user's, in a shared /tmp), stay
+    private string TransferTempDir()
+    {
+        var staleBefore = _clock.GetUtcNow().UtcDateTime - StaleTransferAge;
+        foreach (var old in new DirectoryInfo(Path.GetTempPath()).EnumerateDirectories(TransferTempPrefix + "*"))
+            if (old.LinkTarget == null && old.LastWriteTimeUtc < staleBefore)
+                CleanupTempDir(old.FullName);
+        return Directory.CreateTempSubdirectory(TransferTempPrefix).FullName;
+    }
 
     public void Dispose()
     {
@@ -854,6 +885,8 @@ public sealed class FileTransferService : IDisposable
         public TarGzExtractor? Extractor { get; set; }
         public string? TempDir { get; set; }
         public string? DestFolder { get; set; }
+        // moved to DestFolder, which is then the resolver's
+        public bool Delivered { get; set; }
         public long TransferStart { get; set; }
         public ITimer? Watchdog { get; set; }
         public CancellationTokenSource Cts { get; } = new();

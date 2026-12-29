@@ -12,4 +12,5 @@ public class NullScreenSaverSync : IScreenSaverSync
     public void LockScreen() { }
     public void ResetIdleTimer() { }
     public void WakeDisplay() { }
+    public void WakeDisplayIfAsleep() { }
 }

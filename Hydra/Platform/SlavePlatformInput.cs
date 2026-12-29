@@ -13,6 +13,8 @@ internal sealed class SlavePlatformInput(ICursor cursor) : IPlatformInput
     public ValueTask ShowCursor() => cursor.ShowCursor();
     public void WarpCursor(int x, int y) => cursor.WarpCursor(x, y);
     public ScreenPoint? GetCursorPosition() => cursor.GetCursorPosition();
+    // the hider's once-a-second check reads it: macOS shows the cursor again after the lock screen, and nothing says so
+    public bool CursorIsVisible => cursor.CursorIsVisible;
 
     public Task StartEventTap(Action<double, double> onMouseMove, Action<double, double>? onMouseDelta,
         Action<KeyEvent> onKeyEvent, Action<MouseButtonEvent> onMouseButton, Action<MouseScrollEvent> onMouseScroll,

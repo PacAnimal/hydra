@@ -40,7 +40,8 @@ internal sealed class PortalBus : IAsyncDisposable
     // "App info not found" is retried for a moment (RegisterBackoff) before Hydra goes on without an app id
     internal static async Task<PortalBus> Connect(string appId, bool justWritten, ILogger log, CancellationToken cancel, TimeProvider? time = null)
     {
-        var address = DBusAddress.Session ?? throw new PortalException("No D-Bus session bus address (DBUS_SESSION_BUS_ADDRESS unset)");
+        // the variable as it stands, as Tmds caches the first address it reads
+        var address = Environment.GetEnvironmentVariable("DBUS_SESSION_BUS_ADDRESS") ?? DBusAddress.Session ?? throw new PortalException("No D-Bus session bus address (DBUS_SESSION_BUS_ADDRESS unset)");
         var connection = new DBusConnection(address);
         try
         {
@@ -403,14 +404,17 @@ internal sealed record PortalResponse(uint Code, Dictionary<string, VariantValue
     internal PortalResponse Check(string what) => Code switch
     {
         0 => this,
-        1 => throw new PortalException($"{what} was cancelled"),
+        1 => throw new PortalDeniedException($"{what} was cancelled"),
         _ => throw new PortalException($"{what} failed (portal response {Code})"),
     };
 }
 
-internal sealed class PortalException : Exception
+internal class PortalException : Exception
 {
     internal PortalException(string message) : base(message) { }
 
     internal PortalException(string message, Exception inner) : base(message, inner) { }
 }
+
+// the user refused what the portal asked them
+internal sealed class PortalDeniedException(string message) : PortalException(message);

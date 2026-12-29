@@ -20,6 +20,17 @@ internal static class MacDisplayHelper
         return new ScreenPoint((int)pos.X, (int)pos.Y);
     }
 
+    // a slept panel stays online but leaves the active list, which is why the screen count drops while it sleeps
+    internal static bool AnyDisplayAsleep() => OnlineDisplays().Any(id => NativeMethods.CGDisplayIsAsleep(id) != 0);
+
+    // every display macOS has online, asleep or not; empty when it cannot say
+    internal static unsafe uint[] OnlineDisplays()
+    {
+        var ids = stackalloc uint[(int)MaxDisplays];
+        if (NativeMethods.CGGetOnlineDisplayList(MaxDisplays, ids, out var count) != 0) return [];
+        return new ReadOnlySpan<uint>(ids, (int)Math.Min(count, MaxDisplays)).ToArray();
+    }
+
     internal static unsafe List<DetectedScreen> GetAllScreens()
     {
         var result = new List<DetectedScreen>();

@@ -1,3 +1,4 @@
+using Cathedral.Utils;
 using Common.DTO;
 using Common.Interfaces;
 using Microsoft.AspNetCore.SignalR;
@@ -7,7 +8,7 @@ using Styx.Services;
 namespace Styx;
 
 public class StyxHub(IClientRegistry registry, IPeerBroadcaster peers, ITokenVerifier verifier, IExpiryScheduler expiry, PeerWriter writer,
-    ILogger<StyxHub> log, StyxOptions options, ResponseThrottle throttler) : Hub<IStyxClient>, IStyxServer
+    ILogger<StyxHub> log, StyxOptions options, ResponseThrottle throttler) : Hub<IStyxClient>, IStyxServer<SegmentedBuffer>
 {
     // one login at a time per connection, whatever the path's width, so the throttle below caps it at one a second
     private static readonly object LoginGateKey = new();
@@ -113,7 +114,13 @@ public class StyxHub(IClientRegistry registry, IPeerBroadcaster peers, ITokenVer
 
     public Task<string> GetMyIp() => Task.FromResult(RemoteIp);
 
-    public async Task Send(string[] targetHosts, byte[] payload)
+    // the payload is pooled, and goes back only once every target has finished writing it
+    public async Task Send(string[] targetHosts, SegmentedBuffer payload)
+    {
+        using (payload) await Relay(targetHosts, payload);
+    }
+
+    private async Task Relay(string[] targetHosts, SegmentedBuffer payload)
     {
         if (targetHosts.Length == 0)
         {
@@ -121,30 +128,28 @@ public class StyxHub(IClientRegistry registry, IPeerBroadcaster peers, ITokenVer
             return;
         }
 
-        var identity = registry.GetIdentity(Context.ConnectionId);
+        var targets = new List<string>(targetHosts.Length);
+        var identity = registry.Resolve(Context.ConnectionId, targetHosts, targets);
         if (identity == null) return;
 
         if (options.DebugMessages && log.IsEnabled(LogLevel.Information))
             log.LogInformation("MSG net={Network} {Sender} → [{Targets}] {Size}B",
                 identity.Network, identity.HostName, string.Join(", ", targetHosts), payload.Length);
 
-        var targets = new List<string>(targetHosts.Length);
+        var named = 0;
         foreach (var targetHost in targetHosts)
         {
-            if (string.IsNullOrEmpty(targetHost))
+            if (!string.IsNullOrEmpty(targetHost)) named++;
+            else log.LogError("Send from \"{HostName}\" on network {Network} had empty hostname in targetHosts", identity.HostName, identity.Network);
+        }
+        // asked again only to name what was missed, so a send that found every target pays nothing for it
+        if (targets.Count < named && log.IsEnabled(LogLevel.Debug))
+        {
+            foreach (var targetHost in targetHosts)
             {
-                log.LogError("Send from \"{HostName}\" on network {Network} had empty hostname in targetHosts", identity.HostName, identity.Network);
-                continue;
+                if (!string.IsNullOrEmpty(targetHost) && registry.GetConnectionId(identity.Network, targetHost) == null)
+                    log.LogDebug("Target {TargetHost} not found on network {Network}", targetHost, identity.Network);
             }
-
-            var targetConnectionId = registry.GetConnectionId(identity.Network, targetHost);
-            if (targetConnectionId == null)
-            {
-                if (log.IsEnabled(LogLevel.Debug)) log.LogDebug("Target {TargetHost} not found on network {Network}", targetHost, identity.Network);
-                continue;
-            }
-
-            targets.Add(targetConnectionId);
         }
         await writer.Receive(targets, identity.HostName, identity.RemoteIp, payload);
     }

@@ -1,6 +1,4 @@
 using System.Collections.Concurrent;
-using System.Security.Claims;
-using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Extensions.Logging.Abstractions;
 using Common.Interfaces;
 using Microsoft.AspNetCore.SignalR;
@@ -388,18 +386,6 @@ public class StalledPeerTests : StyxFixtureBase
             await _writes.Passed(cancellationToken);
             _written.Enqueue(string.Join(",", (string[])args[0]!));
         }
-    }
-
-    private sealed class FakeCaller(string connectionId) : HubCallerContext
-    {
-        public override string ConnectionId => connectionId;
-        public override string? UserIdentifier => null;
-        public override ClaimsPrincipal? User => null;
-        public override IDictionary<object, object?> Items { get; } = new Dictionary<object, object?>();
-        public override IFeatureCollection Features { get; } = new FeatureCollection();
-        public override CancellationToken ConnectionAborted => CancellationToken.None;
-
-        public override void Abort() { }
     }
 
     private sealed record Parked(string Method)

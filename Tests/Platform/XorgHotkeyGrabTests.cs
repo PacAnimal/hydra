@@ -28,7 +28,7 @@ public class XorgHotkeyGrabTests
     }
 
     [Test]
-    public void TheDefaults_GrabTheLockAndTheFourArrows_UnderTheChord()
+    public void TheDefaults_GrabTheLockTheFourArrowsAndTheFileHotkeys_UnderTheChord()
     {
         var keys = XorgHotkeyGrab.Keys(_display, HotkeyBindings.Build(null));
 
@@ -37,11 +37,13 @@ public class XorgHotkeyGrabTests
             Assert.That(keys.Select(k => k.Action), Is.EquivalentTo(
             [
                 HotkeyAction.ToggleCursorLock, HotkeyAction.SwitchMonitorUp, HotkeyAction.SwitchMonitorDown,
-                HotkeyAction.SwitchMonitorLeft, HotkeyAction.SwitchMonitorRight,
+                HotkeyAction.SwitchMonitorLeft, HotkeyAction.SwitchMonitorRight, HotkeyAction.CopyFiles, HotkeyAction.PasteFiles,
             ]));
             Assert.That(keys.Select(k => k.Mods), Has.All.EqualTo(ChordMask));
             Assert.That(keys.Single(k => k.Action == HotkeyAction.ToggleCursorLock).Keycode, Is.EqualTo(Keycode(0x006B)), "XK_k");
             Assert.That(keys.Single(k => k.Action == HotkeyAction.SwitchMonitorUp).Keycode, Is.EqualTo(Keycode(0xFF52)), "XK_Up");
+            Assert.That(keys.Single(k => k.Action == HotkeyAction.CopyFiles).Keycode, Is.EqualTo(Keycode(0x0063)), "XK_c");
+            Assert.That(keys.Single(k => k.Action == HotkeyAction.PasteFiles).Keycode, Is.EqualTo(Keycode(0x0076)), "XK_v");
         }
     }
 

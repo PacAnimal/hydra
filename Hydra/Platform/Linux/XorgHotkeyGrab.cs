@@ -4,11 +4,14 @@ using Hydra.Keyboard;
 namespace Hydra.Platform.Linux;
 
 // The hotkeys an Xorg master must hear while the cursor is home, where nothing but a passive grab hands it a key: the
-// cursor lock's and the monitor switch's, as configured.
+// cursor lock's, the monitor switch's and the file copy's and paste's, as configured.
 internal static class XorgHotkeyGrab
 {
     private static readonly HotkeyAction[] Actions =
-        [HotkeyAction.ToggleCursorLock, HotkeyAction.SwitchMonitorUp, HotkeyAction.SwitchMonitorDown, HotkeyAction.SwitchMonitorLeft, HotkeyAction.SwitchMonitorRight];
+    [
+        HotkeyAction.ToggleCursorLock, HotkeyAction.SwitchMonitorUp, HotkeyAction.SwitchMonitorDown, HotkeyAction.SwitchMonitorLeft,
+        HotkeyAction.SwitchMonitorRight, HotkeyAction.CopyFiles, HotkeyAction.PasteFiles,
+    ];
 
     // each bound chord as a keycode and modifier mask; one whose key this keyboard lacks is left out
     internal static List<GrabbedKey> Keys(nint display, HotkeyBindings hotkeys)

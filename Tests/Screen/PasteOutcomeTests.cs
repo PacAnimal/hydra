@@ -148,7 +148,7 @@ public class PasteOutcomeTests
         var chunks = new List<FileTransferChunkMessage>();
         var sha = await TarGzStreamer.Compress([source], (data, seq, _) =>
         {
-            chunks.Add(new FileTransferChunkMessage(seq, data));
+            chunks.Add(new FileTransferChunkMessage(seq, data.ToArray()));
             return ValueTask.CompletedTask;
         }, _ => { }, CancellationToken.None);
         var done = new FileTransferDoneMessage(chunks.Sum(c => (long)c.Data.Length), sha);

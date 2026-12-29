@@ -82,6 +82,8 @@ jobs:
   # the whole suite on Linux: the same lane, image and script as ./run-tests.sh linux
   test-linux:
     runs-on: ubuntu-latest
+    env:
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
 
     steps:
       - uses: actions/checkout@v7
@@ -91,6 +93,13 @@ jobs:
         run: |
           sudo modprobe uinput || true   # built in on some kernels
           test -c /dev/uinput
+
+      - name: Log in to Docker Hub
+        if: env.DOCKERHUB_TOKEN != ''
+        uses: docker/login-action@v4
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Test
         run: ./run-tests.sh linux
@@ -128,6 +137,8 @@ jobs:
   # (console) master, in the two Fedora images from Tests/Wayland
   test-desktops:
     runs-on: ubuntu-latest
+    env:
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
 
     steps:
       - uses: actions/checkout@v7
@@ -142,6 +153,13 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=uinput
           sudo chmod 0666 /dev/uinput
+
+      - name: Log in to Docker Hub
+        if: env.DOCKERHUB_TOKEN != ''
+        uses: docker/login-action@v4
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Test
         run: ./run-tests.sh desktops

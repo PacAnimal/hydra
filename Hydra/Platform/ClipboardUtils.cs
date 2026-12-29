@@ -101,6 +101,19 @@ public static class ClipboardUtils
         _ => s with { ImagePng = null },
     };
 
+    // whether check says so of a clipboard it could read: one that could not be read says nothing, so false
+    public static bool Known(Func<bool> check)
+    {
+        try
+        {
+            return check();
+        }
+        catch (ClipboardUnreadableException)
+        {
+            return false;
+        }
+    }
+
     // applies what it may and returns that, null for nothing: a selection alone, or beside the user's copied files,
     // leaves the clipboard as it is, and a format the clipboard refused is not in it; written is told what the
     // clipboard's write returned, whenever there was one

@@ -123,7 +123,7 @@ public class StyxIntegrationTests : StyxFixtureBase
         await using var pair = await ConnectedPair();
         var (sender, receiver) = pair;
 
-        var payload = MessageSerializer.Encode(MessageKind.FileTransferChunk, new FileTransferChunkMessage(0, [1, 2, 3]));
+        var payload = MessageSerializer.Encode(MessageKind.FileTransferChunk, new FileTransferChunkMessage(0, new byte[] { 1, 2, 3 }));
         await sender.SendReliableAsync(["receiver"], payload).AsTask().WaitAsync(Bound);
 
         var (source, kind, _) = await receiver.WaitForMessage();

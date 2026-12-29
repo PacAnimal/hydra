@@ -76,6 +76,32 @@ public class CopiedPrimaryTests
         Assert.That(_primary.Read(), Is.EqualTo("selected on linux"));
     }
 
+    // a borrow's copy (a text app's Ctrl+C) passed over is never kept as the selection, by the restore's write or after
+    [Test]
+    public void ACopyPassedOver_IsNeverTheSelection()
+    {
+        _primary.Relay("selected on linux");
+        UserCopies("the borrow's");
+
+        _primary.PassOver();
+        HydraWrites(null, "restored");
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(_primary.Read(), Is.EqualTo("selected on linux"));
+            Assert.That(_primary.Owns(), Is.True, "Hydra's own write");
+        }
+    }
+
+    [Test]
+    public void ACopyAfterAPassOver_IsTheSelection()
+    {
+        _primary.PassOver();
+        UserCopies("copied since");
+
+        Assert.That(_primary.Read(), Is.EqualTo("copied since"));
+    }
+
     [Test]
     public void HydrasOwnWrite_IsNotACopy()
     {

@@ -50,9 +50,9 @@ public class RelayEncryptionConcurrencyTests
         {
             for (var i = 0; i < perLane; i++)
             {
-                var message = await connections[lane % connections.Length].Encrypt([(byte)lane, (byte)i]);
-                var nonce = message.AsSpan(SaltLength, NonceLength);
-                salts.Add(Convert.ToHexString(message.AsSpan(0, SaltLength)));
+                using var message = await connections[lane % connections.Length].Encrypt([(byte)lane, (byte)i]);
+                var nonce = message.SliceReadOnlySpan(SaltLength, NonceLength);
+                salts.Add(Convert.ToHexString(message.SliceReadOnlySpan(0, SaltLength)));
                 nonces.Add(Convert.ToHexString(nonce));
 
                 // The low 48 bits are the counter; the high 48 are a timestamp shared by anything in the

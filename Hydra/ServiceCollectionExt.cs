@@ -1,5 +1,6 @@
 using System.Diagnostics.CodeAnalysis;
 using Hydra.Platform;
+using Hydra.Platform.Linux;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -44,5 +45,14 @@ internal static class ServiceCollectionExt
             return new CoalescingOutputWrapper(handler, sp.GetRequiredService<ILogger<CoalescingOutputWrapper>>());
         });
         return services.AddSingleton<ICursor>(sp => sp.GetRequiredService<THandler>());
+    }
+
+    // a Linux clipboard, registered as itself, served as the clipboard through the decorator that lets Hydra borrow it
+    internal static IServiceCollection AddBorrowableClipboard<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TClipboard>(
+        this IServiceCollection services) where TClipboard : class, ILinuxClipboard
+    {
+        services.AddSingleton<TClipboard>();
+        services.AddSingleton(sp => new BorrowableClipboard(sp.GetRequiredService<TClipboard>(), sp.GetRequiredService<ILogger<BorrowableClipboard>>()));
+        return services.AddSingleton<IClipboardSync>(sp => sp.GetRequiredService<BorrowableClipboard>());
     }
 }

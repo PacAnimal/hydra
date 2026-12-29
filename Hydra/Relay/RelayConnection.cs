@@ -1,9 +1,12 @@
+using Cathedral.Serialization;
 using Cathedral.Utils;
 using Common;
 using Common.DTO;
 using Common.Interfaces;
 using Hydra.Config;
+using MessagePack.Resolvers;
 using Microsoft.AspNetCore.Http.Connections.Client;
+using Microsoft.AspNetCore.SignalR;
 using Microsoft.AspNetCore.SignalR.Client;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -18,7 +21,7 @@ namespace Hydra.Relay;
 
 // relayReady is the in-process embedded relay this client dials, when there is one: the first connect waits for it
 public class RelayConnection(IHydraProfile profile, ILogger<RelayConnection> log, IWorldState peerState, IRelayReady? relayReady = null)
-    : SimpleHostedService(log, null, Timeout.InfiniteTimeSpan), IStyxClient, IRelaySender
+    : SimpleHostedService(log, null, Timeout.InfiniteTimeSpan), IPooledStyxClient, IRelaySender
 {
     protected ILogger<RelayConnection> Log => log;
     protected IHydraProfile Profile => profile;
@@ -336,17 +339,18 @@ public class RelayConnection(IHydraProfile profile, ILogger<RelayConnection> log
 
     // IStyxClient
     // the SignalR client runs these handlers one at a time, in arrival order, each awaited; ClientDispatchOrderTests pins it
-    public async Task Receive(string sourceHost, string sourceIp, byte[] payload)
+    public async Task Receive(string sourceHost, string sourceIp, SegmentedBuffer? payload)
     {
-        if (_encryption == null) return;
+        using var segments = payload;
+        if (_encryption == null || segments == null) return;
 
         Interlocked.Increment(ref _messagesReceived);
-        Interlocked.Add(ref _bytesReceived, payload.LongLength);
+        Interlocked.Add(ref _bytesReceived, segments.Length);
 
-        byte[] decrypted;
+        BufferPool decrypted;
         try
         {
-            decrypted = await _encryption.Decrypt(sourceHost, payload);
+            decrypted = await _encryption.Decrypt(sourceHost, segments);
         }
         catch (Exception ex)
         {
@@ -354,13 +358,16 @@ public class RelayConnection(IHydraProfile profile, ILogger<RelayConnection> log
             return;
         }
 
+        using var pooled = decrypted;
         try
         {
-            var decoded = MessageSerializer.Decode(decrypted);
+            var decoded = MessageSerializer.Decode(pooled.AsReadOnlyMemory());
             MarkInboundHandled();
             if (log.IsEnabled(LogLevel.Trace))
-                log.LogTrace("Received {Kind} from {SourceHost} ({Bytes} bytes)", decoded.Kind, sourceHost, payload.Length);
-            await OnReceive(sourceHost, decoded.Kind, decoded.Bytes);
+                log.LogTrace("Received {Kind} from {SourceHost} ({Bytes} bytes)", decoded.Kind, sourceHost, segments.Length);
+            // a chunk's handlers are done with its body before they first await; any other kind may keep it, so it gets a copy
+            var body = MessageKinds.IsChunk(decoded.Kind) ? decoded.Bytes : decoded.Bytes.ToArray();
+            await OnReceive(sourceHost, decoded.Kind, body);
         }
         catch (Exception ex)
         {
@@ -704,7 +711,7 @@ public class RelayConnection(IHydraProfile profile, ILogger<RelayConnection> log
             .WithUrl(netConfig.StyxServer + StyxConstants.RelayPath, ConfigureHubUrl)
             .WithKeepAliveInterval(TimeSpan.FromSeconds(StyxConstants.KeepAliveSeconds))
             .WithServerTimeout(TimeSpan.FromSeconds(StyxConstants.ClientTimeoutSeconds))
-            .AddMessagePackProtocol()
+            .AddMessagePackProtocol(BindPooledPayloads)
             .Build();
 
         CancelOnClose(con, disco);
@@ -713,14 +720,12 @@ public class RelayConnection(IHydraProfile profile, ILogger<RelayConnection> log
         log.LogInformation("Connected to Styx relay");
 
         var server = con.CreateHubProxy<IStyxServer>(cancellationToken: disco.Token);
-        using var reg = con.Register<IStyxClient>(this);
+        using var reg = con.Register<IPooledStyxClient>(this);
 
         // set before Authenticate so messages arriving during the auth handshake aren't dropped:
         // Styx broadcasts Peers (triggering MasterConfig from master) before returning Authenticated=true,
         // so _encryption must be ready to decrypt that incoming message
-        _encryption = new RelayEncryption(netConfig.EncryptionKey, peerState);
-        _server = server;
-        ConnectionToken = disco.Token;
+        BeginSession(server, new RelayEncryption(netConfig.EncryptionKey, peerState), disco.Token);
 
         // bounded, so a server that accepts the socket then stalls the handshake cannot hang the connect attempt
         var response = await server.Authenticate(new RelayLogin
@@ -740,11 +745,20 @@ public class RelayConnection(IHydraProfile profile, ILogger<RelayConnection> log
             log.LogInformation("Authenticated on relay as {HostName}", hostName);
         await OnAuthenticated();
 
-        // both lanes drain concurrently (RelayEncryption.Encrypt is safe to share); either exiting ends the connection
-        await Task.WhenAll(
-            Drain(_inputQueue.Reader, disco, InputLaneSend(con, disco)),
-            Drain(_bulkQueue.Reader, disco, BulkLaneSend(server)));
+        await DrainLanes(disco, InputLaneSend(con, disco), BulkLaneSend(con, disco));
     }
+
+    // what a connected session holds; a test opens one with no hub connection under it to drive Receive and the drains
+    internal void BeginSession(IStyxServer server, RelayEncryption encryption, CancellationToken connectionToken)
+    {
+        _encryption = encryption;
+        _server = server;
+        ConnectionToken = connectionToken;
+    }
+
+    // both lanes drain concurrently (RelayEncryption.Encrypt is safe to share); either exiting ends the connection
+    internal Task DrainLanes(ConnectionCancellation disco, Func<string[], ReadOnlyMemory<byte>, Task> input, Func<string[], ReadOnlyMemory<byte>, Task> bulk) =>
+        Task.WhenAll(Drain(_inputQueue.Reader, disco, input), Drain(_bulkQueue.Reader, disco, bulk));
 
     /// <summary>
     /// Drains one lane until the connection drops.
@@ -755,7 +769,7 @@ public class RelayConnection(IHydraProfile profile, ILogger<RelayConnection> log
     /// cancel deadlocks the suspend — the reconnect, the sleep handler and a clean shutdown all go through
     /// it.</para>
     /// </summary>
-    private async Task Drain(ChannelReader<OutboundMessage> reader, ConnectionCancellation disco, Func<string[], byte[], Task> send)
+    private async Task Drain(ChannelReader<OutboundMessage> reader, ConnectionCancellation disco, Func<string[], ReadOnlyMemory<byte>, Task> send)
     {
         // a cancellation is not caught: Execute classifies the drop, and its log line is the only one a master writes
         try
@@ -773,10 +787,11 @@ public class RelayConnection(IHydraProfile profile, ILogger<RelayConnection> log
 
                 try
                 {
-                    var encrypted = await EncryptForSend(item.Payload, disco.Token);
-                    await send(item.Targets, encrypted);
+                    using var encrypted = await EncryptForSend(item.Payload, disco.Token);
+                    // serialized into the transport before the send completes, so the frame goes back to the pool after it
+                    await send(item.Targets, encrypted.AsReadOnlyMemory());
                     Interlocked.Increment(ref _messagesSent);
-                    Interlocked.Add(ref _bytesSent, encrypted.LongLength);
+                    Interlocked.Add(ref _bytesSent, encrypted.Length);
                     item.Completion?.TrySetResult();
                 }
                 catch (OperationCanceledException ex)
@@ -803,15 +818,23 @@ public class RelayConnection(IHydraProfile profile, ILogger<RelayConnection> log
         }
     }
 
-    // a non-blocking invocation: done once written to the transport, with nothing back from the relay
-    private static Func<string[], byte[], Task> InputLaneSend(HubConnection con, ConnectionCancellation disco) =>
+    // SignalR's own resolver, which still encodes everything, behind one that binds a received payload into pooled segments
+    internal static void BindPooledPayloads(MessagePackHubProtocolOptions options) =>
+        options.SerializerOptions = options.SerializerOptions.WithResolver(
+            CompositeResolver.Create([new SegmentedBufferMessagePackFormatter()], [options.SerializerOptions.Resolver]));
+
+    // a non-blocking invocation: done once written to the transport, with nothing back from the relay; the payload goes as
+    // ReadOnlyMemory, which MessagePack writes as the same bin a byte[] is
+    private static Func<string[], ReadOnlyMemory<byte>, Task> InputLaneSend(HubConnection con, ConnectionCancellation disco) =>
         (targets, payload) => con.SendAsync(nameof(IStyxServer.Send), targets, payload, disco.Token);
 
     // an invocation: done once the relay's hub method has returned, so one at a time
-    private static Func<string[], byte[], Task> BulkLaneSend(IStyxServer server) => server.Send;
+    private static Func<string[], ReadOnlyMemory<byte>, Task> BulkLaneSend(HubConnection con, ConnectionCancellation disco) =>
+        (targets, payload) => con.InvokeAsync(nameof(IStyxServer.Send), targets, payload, disco.Token);
 
-    // encrypts one queued payload on its lane's drain loop; virtual so a test can hold one lane while the other runs
-    protected virtual ValueTask<byte[]> EncryptForSend(byte[] payload, CancellationToken cancel) =>
+    // encrypts one queued payload on its lane's drain loop into a pooled frame; virtual so a test can hold one lane while
+    // the other runs
+    protected virtual ValueTask<BufferPool> EncryptForSend(byte[] payload, CancellationToken cancel) =>
         _encryption!.Encrypt(payload, cancel);
 
     /// <summary>Fails everything still queued on one lane, so nobody waits on a send this connection will never make.</summary>

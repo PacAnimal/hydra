@@ -31,6 +31,10 @@ public sealed class MacOutputHandler : IPlatformOutput, ICursor
     private double _lastSingleClickX;
     private double _lastSingleClickY;
     private bool _cursorHidden;
+    // the CGDisplayHideCursor calls this hide has made; ShowCursor balances them
+    private int _hideCount;
+    // the re-hide below is said once per hide: on the lock screen macOS shows it again every second
+    private bool _reHideLogged;
     private bool _mousePositionInitialized;
     private readonly ScrollAccumulator _scrollLines = new();
     private readonly int _linesPerNotch;
@@ -615,12 +619,23 @@ public sealed class MacOutputHandler : IPlatformOutput, ICursor
 
     public ScreenPoint? GetCursorPosition() => MacDisplayHelper.CursorPosition();
 
+    public bool CursorIsVisible => NativeMethods.CGCursorIsVisible();
+
     public ValueTask HideCursor()
     {
-        if (_cursorHidden) return ValueTask.CompletedTask;
+        if (_cursorHidden)
+        {
+            if (!NativeMethods.CGCursorIsVisible()) return ValueTask.CompletedTask;
+            // macOS showed it behind our back (after the lock screen). Another hide on top of ours does nothing, so give
+            // ours back and hide it again, as a visit's show and hide do
+            if (!_reHideLogged) _log.LogInformation("Cursor shown while hidden; hiding it again");
+            _reHideLogged = true;
+            ReleaseHides();
+        }
         NativeHelpers.EnableBackgroundCursorManipulation();
         var err = NativeMethods.CGDisplayHideCursor(_display);
         if (err != 0) _log.LogWarning("CGDisplayHideCursor failed (error {Error})", err);
+        else _hideCount++;
         _cursorHidden = true;
         return ValueTask.CompletedTask;
     }
@@ -628,10 +643,17 @@ public sealed class MacOutputHandler : IPlatformOutput, ICursor
     public ValueTask ShowCursor()
     {
         if (!_cursorHidden) return ValueTask.CompletedTask;
-        NativeHelpers.EnableBackgroundCursorManipulation();
-        _ = NativeMethods.CGDisplayShowCursor(_display);
+        ReleaseHides();
         _cursorHidden = false;
+        _reHideLogged = false;
         return ValueTask.CompletedTask;
+    }
+
+    private void ReleaseHides()
+    {
+        NativeHelpers.EnableBackgroundCursorManipulation();
+        for (; _hideCount > 0; _hideCount--)
+            _ = NativeMethods.CGDisplayShowCursor(_display);
     }
 
     public void Dispose()
@@ -643,7 +665,7 @@ public sealed class MacOutputHandler : IPlatformOutput, ICursor
             _layoutChangeCallback = null;
         }
         if (_cursorHidden)
-            _ = NativeMethods.CGDisplayShowCursor(_display);
+            ReleaseHides();
         if (_hidConnection != 0)
         {
             var result = NativeMethods.IOServiceClose(_hidConnection);

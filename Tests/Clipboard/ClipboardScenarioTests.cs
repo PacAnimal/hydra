@@ -497,4 +497,69 @@ public class ClipboardScenarioTests
 
         Assert.That(master.Paste(), Is.EqualTo("plain"));
     }
+
+    // a file copy stays where it was made, as on macOS and Windows: its paths never cross as text
+    [Test]
+    public void FilesCopiedOnTheMaster_NeverReachTheSlave([Values] ClipboardOs masterOs, [Values] ClipboardOs slaveOs)
+    {
+        var master = new SimulatedClipboard(masterOs);
+        var slave = new SimulatedClipboard(slaveOs);
+        slave.Copy("the slave's own");
+
+        master.CopyFiles("/home/u/a.txt");
+        master.CarryTo(slave);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(slave.Paste(), Is.EqualTo("the slave's own"));
+            Assert.That(slave.ClipboardWrites, Is.Zero);
+            Assert.That(master.HoldsFiles, Is.True);
+        }
+    }
+
+    [Test]
+    public void FilesCopiedOnASlave_StayThere_AndLeaveTheMastersClipboard([Values] ClipboardOs masterOs, [Values] ClipboardOs slaveOs)
+    {
+        var master = new SimulatedClipboard(masterOs);
+        var slave = new SimulatedClipboard(slaveOs);
+        master.Copy("the master's own");
+        master.CarryTo(slave);
+
+        slave.CopyFiles("/home/u/a.txt");
+        slave.ReturnTo(master);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(master.Paste(), Is.EqualTo("the master's own"));
+            Assert.That(slave.HoldsFiles, Is.True);
+        }
+    }
+
+    // a copy arriving at a host whose clipboard holds files leaves them, so a paste in its file manager still works
+    [Test]
+    public void TextCarriedToASlaveHoldingFiles_LeavesTheFiles([Values] ClipboardOs masterOs, [Values] ClipboardOs slaveOs)
+    {
+        var master = new SimulatedClipboard(masterOs);
+        var slave = new SimulatedClipboard(slaveOs);
+        slave.CopyFiles("/home/u/a.txt");
+
+        master.Copy("copied");
+        master.CarryTo(slave);
+
+        Assert.That(slave.HoldsFiles, Is.True);
+    }
+
+    [Test]
+    public void TextReturnedToAMasterHoldingFiles_LeavesTheFiles([Values] ClipboardOs masterOs, [Values] ClipboardOs slaveOs)
+    {
+        var master = new SimulatedClipboard(masterOs);
+        var slave = new SimulatedClipboard(slaveOs);
+        master.CopyFiles("/home/u/a.txt");
+        master.CarryTo(slave);
+
+        slave.Copy("copied there");
+        slave.ReturnTo(master);
+
+        Assert.That(master.HoldsFiles, Is.True);
+    }
 }

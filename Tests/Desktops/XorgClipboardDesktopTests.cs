@@ -1,5 +1,5 @@
-using System.Runtime.InteropServices;
 using Hydra.Platform.Linux;
+using Tests.Setup;
 
 namespace Tests.Desktops;
 
@@ -7,14 +7,13 @@ namespace Tests.Desktops;
 // not the time it took the clipboard, which once read as a copy made during every read ("changed while it was read,
 // twice")
 [Category("Desktops")]
-public sealed partial class XorgClipboardDesktopTests
+public sealed class XorgClipboardDesktopTests
 {
     private const string Script = "/usr/local/bin/desktop.sh";
 
     private Desktop? _desktop;
     private Probe? _probe;
-    private string? _display;
-    private bool _displaySwapped;
+    private NativeEnvironment? _environment;
 
     [SetUp]
     public async Task StartDesktop()
@@ -23,21 +22,14 @@ public sealed partial class XorgClipboardDesktopTests
         if (!Desktop.Available(DesktopKind.Openbox)) Assert.Ignore("this lane has no openbox desktop");
         _desktop = await Desktop.Start(DesktopKind.Openbox, "xclip-read");
         _probe = await Probe.Input(_desktop);
-        // Xlib reads DISPLAY from the C environment, which Environment.SetEnvironmentVariable leaves alone
-        _display = Environment.GetEnvironmentVariable("DISPLAY");
-        _ = SetEnv("DISPLAY", _desktop.Env["DISPLAY"], 1);
-        _displaySwapped = true;
+        _environment = NativeEnvironment.Swap(new Dictionary<string, string> { ["DISPLAY"] = _desktop.Env["DISPLAY"] });
     }
 
     [TearDown]
     public async Task StopDesktop()
     {
-        if (_displaySwapped)
-        {
-            if (_display != null) _ = SetEnv("DISPLAY", _display, 1);
-            else _ = UnsetEnv("DISPLAY");
-            _displaySwapped = false;
-        }
+        _environment?.Dispose();
+        _environment = null;
         if (_probe != null) await _probe.DisposeAsync();
         if (_desktop != null) await _desktop.DisposeAsync();
     }
@@ -64,10 +56,4 @@ public sealed partial class XorgClipboardDesktopTests
 
         Assert.That(sync.ReadAll().Text, Is.EqualTo(text));
     }
-
-    [LibraryImport("libc", EntryPoint = "setenv", StringMarshalling = StringMarshalling.Utf8)]
-    private static partial int SetEnv(string name, string value, int overwrite);
-
-    [LibraryImport("libc", EntryPoint = "unsetenv", StringMarshalling = StringMarshalling.Utf8)]
-    private static partial int UnsetEnv(string name);
 }

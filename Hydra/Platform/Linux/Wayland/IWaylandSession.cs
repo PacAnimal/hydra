@@ -26,6 +26,13 @@ internal interface IWaylandSession : IAsyncDisposable
     // and one the portal closes is replaced on the next call
     Task<GlobalShortcutsPortal?> Shortcuts(CancellationToken cancel);
 
+    // master: a keyboard to press one shortcut at home with (a file manager's Ctrl+C), disposed by the caller after it, so
+    // no remote control session (and its indicator) stands while unused:
+    // the wlroots virtual keyboard where the compositor has one, else a keyboard-only RemoteDesktop session whose grant
+    // is kept apart from the capture's. Throws PortalDeniedException when the user refuses it, asked again next time;
+    // null where neither can be had
+    Task<HomeKeyboard?> OpenKeyboard(CancellationToken cancel);
+
     // the monitors as the compositor lays them out, in logical pixels: InputCapture's zones on a master, the
     // absolute pointer's regions on an EIS slave, the outputs' logical layout on a wlroots one
     Task<IReadOnlyList<DetectedScreen>> Screens(CancellationToken cancel);

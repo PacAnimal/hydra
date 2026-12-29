@@ -759,6 +759,18 @@ public class InputRouter(
         relay.Send(host, MessageKind.ClipboardHash, new ClipboardHashMessage(null, Pending: true, ResendFrom: _clipboard.ResendFrom(host)));
     }
 
+    // the cursor was moved by hand on host's screen during the visit: go on from where it is, not from where it was left
+    private void CursorMovedThere(LocalMasterState st, string host, CursorMovedMessage moved)
+    {
+        if (!IsCursorOn(st, host) || IsRelative(st)) return;
+        if (!st.Mouse.MoveTo(moved.Screen, moved.X, moved.Y)) return;
+        st.PendingDx = 0;
+        st.PendingDy = 0;
+        st.MotionUnsent = false;
+        if (log.IsEnabled(LogLevel.Debug))
+            log.LogDebug("Cursor moved by hand on {Screen}: now ({X}, {Y})", moved.Screen, moved.X, moved.Y);
+    }
+
     private static bool IsCursorOn(LocalMasterState st, string host) => st.Mouse.IsOnVirtualScreen && st.Mouse.CurrentScreen.Host.EqualsIgnoreCase(host);
 
     // slave has compared hashes and determined it needs our clipboard; send the full push, or tell it none follows so it
@@ -928,6 +940,14 @@ public class InputRouter(
                         log.LogInformation("Screen info from {Host}: {Count} {Screens}",
                             sourceHost, owned.Kept.Count, Pluralize.Of(owned.Kept.Count, "screen"));
                 }
+                break;
+            case MessageKind.CursorMoved:
+                if (body.ParseMessage<CursorMovedMessage>(log, sourceHost) is { } moved)
+                    await RunFence(st =>
+                    {
+                        CursorMovedThere(st, sourceHost, moved);
+                        return ValueTask.CompletedTask;
+                    });
                 break;
             case MessageKind.SlaveLog:
                 var entry = body.ParseMessage<SlaveLogMessage>(log, sourceHost);

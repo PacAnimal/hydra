@@ -45,6 +45,20 @@ internal sealed class FakeWaylandSession : IWaylandSession, IDisposable
     public Task<EiContext> Receiver(CancellationToken cancel) => throw new NotSupportedException();
     public Task<PortalClipboard?> Clipboard(CancellationToken cancel) => Task.FromResult<PortalClipboard?>(null);
     public Task<GlobalShortcutsPortal?> Shortcuts(CancellationToken cancel) => Task.FromResult<GlobalShortcutsPortal?>(null);
+    // a master's keyboard at home, each open handing out a new one; none unless set, refused while Denies; with
+    // KeysClipboard, its session's clipboard
+    public Func<IInjectionDevice>? HomeKeyboard { get; set; }
+    public Func<IPortalClipboard>? KeysClipboard { get; set; }
+    public bool Denies { get; set; }
+    public int Opens { get; private set; }
+
+    public async Task<HomeKeyboard?> OpenKeyboard(CancellationToken cancel)
+    {
+        await Task.CompletedTask;
+        Opens++;
+        if (Denies) throw new PortalDeniedException("Starting the remote desktop session was cancelled");
+        return HomeKeyboard?.Invoke() is { } device ? new HomeKeyboard(device, [device]) { Clipboard = KeysClipboard?.Invoke() } : null;
+    }
     public Task<IReadOnlyList<DetectedScreen>> Screens(CancellationToken cancel) => Task.FromResult<IReadOnlyList<DetectedScreen>>([]);
     public Task<PortalZoneSet> Zones(CancellationToken cancel) => throw new NotSupportedException();
 
@@ -60,9 +74,9 @@ internal sealed class FakeWaylandSession : IWaylandSession, IDisposable
 // an injection device recording what it is sent, in order, as "key 30 down", "button 272 up", "abs 10,20", "rel 1,2",
 // "scroll 0,120" and "frame"; StartEmulating and StopEmulating as "start" and "stop". BindKeysym binds to bindKey,
 // when given, recorded as "bind 0xe9". group is the effective layout group, settable as the compositor's modifiers
-// event would; it cannot select a group, as EIS cannot
+// event would; it selects a group only under selects (recorded as "group 1" and "group none"), as EIS cannot
 internal sealed class RecordingDevice(string name = "recording", string? keymap = null, IReadOnlyList<ScreenBounds>? regions = null, uint? locked = 0,
-    uint? bindKey = null, uint group = 0) : IInjectionDevice
+    uint? bindKey = null, uint group = 0, bool selects = false) : IInjectionDevice
 {
     private readonly List<string> _sent = [];
 
@@ -76,13 +90,14 @@ internal sealed class RecordingDevice(string name = "recording", string? keymap 
     public IReadOnlyList<ScreenBounds>? AbsoluteRegions { get; } = regions;
     public uint? LockedModifiers { get; } = locked;
     public uint Group { get; set; } = group;
-    public bool SelectsGroup => false;
+    public bool SelectsGroup => selects;
     public bool IsLost { get; private set; }
+    public bool Disposed { get; private set; }
 
     public event Action<uint>? LockedModifiersChanged { add { } remove { } }
     public event Action? Lost;
 
-    public bool SelectGroup(uint? selected) => false;
+    public bool SelectGroup(uint? selected) => selects && Record($"group {selected?.ToString() ?? "none"}");
 
     public void Lose()
     {
@@ -112,9 +127,7 @@ internal sealed class RecordingDevice(string name = "recording", string? keymap 
         return true;
     }
 
-    public void Dispose()
-    {
-    }
+    public void Dispose() => Disposed = true;
 }
 
 // the wlroots virtual devices, recording what VirtualInjectionDevice sends as "keymap N" (the Nth keymap uploaded,
@@ -172,5 +185,32 @@ internal sealed class RecordingVirtualInput : IVirtualInputConnection
 
     public void Dispose()
     {
+    }
+}
+
+// a portal session's clipboard that serves nothing: who listens to it, and when it was let go of, as an entry in order
+internal sealed class SilentPortalClipboard(List<string> order) : IPortalClipboard, IAsyncDisposable
+{
+    public event Func<string, uint, Task>? SelectionTransfer;
+    public event Action<IReadOnlyList<string>, bool>? SelectionOwnerChanged;
+
+    public bool Listened => SelectionTransfer != null && SelectionOwnerChanged != null;
+
+    public Task SetSelection(IReadOnlyList<string> mimeTypes) => Task.CompletedTask;
+
+    public Task SelectionWriteDone(uint serial, bool success) => Task.CompletedTask;
+
+    public async Task<byte[]?> Read(string mimeType, int maxBytes, TimeSpan timeout, CancellationToken cancel)
+    {
+        await Task.CompletedTask;
+        return [];
+    }
+
+    public Task Write(uint serial, byte[] data) => Task.CompletedTask;
+
+    public async ValueTask DisposeAsync()
+    {
+        await ValueTask.CompletedTask;
+        order.Add($"clipboard, listened to: {Listened}");
     }
 }

@@ -167,6 +167,13 @@ internal sealed class WaylandInputHandler(ICaptureSession session, IHydraProfile
         lock (_lock) return Captured && _keysHeld.Count > 0;
     }
 
+    // whether a key is down at home as far as Hydra can tell: a hotkey's chord the shortcuts portal has not let go of, or
+    // a key the keyboards read has down
+    internal bool HomeKeysHeld()
+    {
+        lock (_lock) return _heldChords.Any || _homeKeysHeld.Count > 0;
+    }
+
     // for tests: completes once the barrier work queued so far has run
     internal Task BarrierWorkIdle => _work.Idle;
 

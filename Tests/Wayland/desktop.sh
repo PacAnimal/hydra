@@ -14,7 +14,8 @@
 # every child logs to /tmp/hd/<name>/*.log.
 # The root is short because Hyprland's IPC socket, $ROOT/<name>/hypr/<63-char signature>/.socket.sock,
 # must fit the 107-character unix socket path limit.
-# An X11 desktop prints no WAYLAND_DISPLAY, and its client must not inherit one.
+# An X11 desktop prints no WAYLAND_DISPLAY, and its client must not inherit one; GNOME prints both, its XWayland's
+# DISPLAY and XAUTHORITY beside WAYLAND_DISPLAY, as a GNOME session sets them.
 # hyprland is not headless: it drives the machine's DRM device and seat (the VM Tests/Wayland/vm/vm.sh boots),
 # so a container runs one at a time, on the one monitor that device has.
 set -euo pipefail
@@ -49,11 +50,12 @@ group() {
 	[ -f "$ROOT/$1/pids" ] && [ -f "$env" ] || die "desktop '$1' is not running (no $env)"
 	[[ "$2" =~ ^[0-3]$ ]] || die "group index '$2' must be 0 to 3"
 	(
-		unset DISPLAY WAYLAND_DISPLAY HYPRLAND_INSTANCE_SIGNATURE
+		unset DISPLAY WAYLAND_DISPLAY XAUTHORITY HYPRLAND_INSTANCE_SIGNATURE
 		while IFS='=' read -r key value; do export "$key=$value"; done < "$env"
 		if [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]; then
 			hyprctl switchxkblayout all "$2" > /dev/null || die "hyprland '$1': hyprctl switchxkblayout all $2 failed"
-		elif [ -n "${DISPLAY:-}" ]; then
+		# an X11 desktop's own display; GNOME's DISPLAY is its XWayland, whose group the compositor does not follow
+		elif [ -n "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ]; then
 			python3 - "$2" <<-'PY' || die "'$1': XkbLockGroup $2 on $DISPLAY failed"
 				import ctypes, sys
 				x = ctypes.CDLL("libX11.so.6")
@@ -202,9 +204,9 @@ export DBUS_SESSION_BUS_ADDRESS
 
 case "$KIND" in
 	gnome)
+		# XWayland on demand, as a GNOME session has it: GNOME's OSD is an X11 window on it, mutter having no layer shell
+		command -v Xwayland > /dev/null || die "gnome: Xwayland is not installed (xorg-x11-server-Xwayland)"
 		args=(--wayland --headless --wayland-display "wayland-$NAME")
-		# newer mutter builds have no X11 at all, and dropped the flag with it
-		if [[ "$(mutter --help 2>&1 || true)" == *--no-x11* ]]; then args+=(--no-x11); fi
 		for m in "${MONS[@]}"; do args+=(--virtual-monitor "$m"); done
 		spawn mutter mutter "${args[@]}"
 		;;
@@ -309,6 +311,12 @@ if [ "$KIND" = gnome ] || [ "$KIND" = kde ]; then
 
 	if [ "$KIND" = gnome ]; then
 		export HYDRATEST_COMPOSITOR=mutter
+		# the display mutter serves XWayland on, started at its first client, and the cookie that client needs
+		wait_for "XWayland display in mutter's log" grep -q 'Using public X11 display' "$DIR/mutter.log"
+		DISPLAY="$(sed -n 's/.*Using public X11 display \(:[0-9]*\).*/\1/p' "$DIR/mutter.log" | head -n 1)"
+		XAUTHORITY="$(compgen -G "$XDG_RUNTIME_DIR/.mutter-Xwaylandauth.*" | head -n 1)"
+		[ -n "$DISPLAY" ] && [ -n "$XAUTHORITY" ] || die "gnome '$NAME': mutter named no XWayland display and cookie (log: $DIR/mutter.log)"
+		export DISPLAY XAUTHORITY
 	else
 		export HYDRATEST_COMPOSITOR=kwin
 		zones=() x=0
@@ -328,7 +336,10 @@ started=1
 	echo "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR"
 	# the portal finds an app's desktop entry under this home, so its clients must share it
 	echo "HOME=$HOME"
-	if [ -n "${WAYLAND_DISPLAY:-}" ]; then echo "WAYLAND_DISPLAY=$WAYLAND_DISPLAY"; else echo "DISPLAY=$DISPLAY"; fi
+	if [ -n "${WAYLAND_DISPLAY:-}" ]; then echo "WAYLAND_DISPLAY=$WAYLAND_DISPLAY"; fi
+	# an X11 desktop's display, or GNOME's XWayland beside its Wayland one
+	if [ -n "${DISPLAY:-}" ]; then echo "DISPLAY=$DISPLAY"; fi
+	if [ -n "${XAUTHORITY:-}" ]; then echo "XAUTHORITY=$XAUTHORITY"; fi
 	echo "XDG_SESSION_TYPE=$XDG_SESSION_TYPE"
 	if [ "$KIND" = hyprland ]; then
 		echo "HYPRLAND_INSTANCE_SIGNATURE=$HYPRLAND_INSTANCE_SIGNATURE"

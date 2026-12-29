@@ -28,15 +28,17 @@ internal static class FileUtils
     {
         if (!File.Exists(path) && !Directory.Exists(path)) return path;
         var dir = Path.GetDirectoryName(path) ?? "";
-        var nameNoExt = Path.GetFileNameWithoutExtension(path);
-        var ext = Path.GetExtension(path);
+        var name = Path.GetFileName(path);
         for (var i = 1; i <= 10_000; i++)
         {
-            var candidate = Path.Combine(dir, $"{nameNoExt} ({i}){ext}");
+            var candidate = Path.Combine(dir, Numbered(name, i));
             if (!File.Exists(candidate) && !Directory.Exists(candidate)) return candidate;
         }
         throw new IOException($"Could not find a unique path for '{path}' after 10,000 attempts");
     }
+
+    // "name (n).ext", the n'th stand-in for a name already taken
+    public static string Numbered(string name, int n) => $"{Path.GetFileNameWithoutExtension(name)} ({n}){Path.GetExtension(name)}";
 
     private static void MoveDirectory(string src, string dest)
     {

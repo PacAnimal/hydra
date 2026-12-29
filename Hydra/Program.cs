@@ -320,11 +320,16 @@ if (config != null)
                 WaylandDesktop.IsHyprland && profile.ReadKeyboardsForHotkeys ? new EvdevKeySource(sp.GetRequiredService<ILogger<EvdevInputHandler>>()) : null,
                 WaylandDesktop.IsHyprland && !profile.ReadKeyboardsForHotkeys));
             services.AddSingleton<IWindowFocus, NullWindowFocus>();
+            services.AddSingleton<IShortcutInjector>(sp => new WaylandShortcutInjector(sp.GetRequiredService<IWaylandSession>(),
+                ((WaylandInputHandler)sp.GetRequiredService<IPlatformInput>()).HomeKeysHeld,
+                sp.GetService<PortalClipboardSync>() is { } portal ? portal.PortalServes : () => false, sp.GetRequiredService<IOsdNotification>(),
+                sp.GetRequiredService<ILogger<WaylandShortcutInjector>>(), TimeProvider.System));
         }
         else if (OperatingSystem.IsLinux())
         {
             services.AddSingleton<IPlatformInput, XorgInputHandler>();
             services.AddSingleton<IWindowFocus, XorgWindowFocus>();
+            services.AddSingleton<IShortcutInjector>(_ => new XorgShortcutInjector(TimeProvider.System));
         }
         else
             throw new PlatformNotSupportedException($"Unsupported OS: {Environment.OSVersion}");
@@ -350,11 +355,13 @@ if (config != null)
         {
             services.AddCoalescedOutput<WaylandOutputHandler>();
             services.AddSingleton<IWindowFocus, NullWindowFocus>();
+            services.AddSingleton<IShortcutInjector, OutputShortcutInjector>();
         }
         else if (OperatingSystem.IsLinux())
         {
             services.AddCoalescedOutput<XorgOutputHandler>();
             services.AddSingleton<IWindowFocus, XorgWindowFocus>();
+            services.AddSingleton<IShortcutInjector, OutputShortcutInjector>();
         }
         else
             throw new PlatformNotSupportedException($"Unsupported OS: {Environment.OSVersion}");
@@ -405,12 +412,11 @@ if (config != null)
         {
             case LinuxClipboard.Portal:
                 // wl-clipboard when the portal has no clipboard; the master's input handler claims it for each visit
-                services.AddSingleton<PortalClipboardSync>();
-                services.AddSingleton<IClipboardSync>(sp => sp.GetRequiredService<PortalClipboardSync>());
+                services.AddBorrowableClipboard<PortalClipboardSync>();
                 services.AddSingleton<ICaptureClipboard>(sp => sp.GetRequiredService<PortalClipboardSync>());
                 break;
             case LinuxClipboard.Xorg:
-                services.AddSingleton<IClipboardSync, XorgClipboardSync>();
+                services.AddBorrowableClipboard<XorgClipboardSync>();
                 break;
             case LinuxClipboard.Memory:
                 services.AddSingleton<IClipboardSync, MemoryClipboardSync>();
@@ -428,6 +434,12 @@ if (config != null)
         services.AddSingleton<IFileSelectionDetector, MacFileSelectionDetector>();
     else if (OperatingSystem.IsWindows())
         services.AddSingleton<IFileSelectionDetector, WindowsFileSelectionDetector>();
+    else if (OperatingSystem.IsLinux())
+        // the file manager's own Ctrl+C on a borrowed clipboard, wherever there is a clipboard and a keyboard to press it
+        services.AddSingleton<IFileSelectionDetector>(sp => sp.GetService<BorrowableClipboard>() is { } clipboard && sp.GetService<IShortcutInjector>() is { } injector
+            ? new LinuxFileSelectionDetector(clipboard, injector, KeysReachApps(sp, profile.Mode, wayland), TimeProvider.System,
+                sp.GetRequiredService<ILogger<LinuxFileSelectionDetector>>())
+            : new NullFileSelectionDetector());
     else
         services.AddSingleton<IFileSelectionDetector, NullFileSelectionDetector>();
 
@@ -447,12 +459,23 @@ if (config != null)
     }
     else
     {
-        services.AddSingleton<IFileTransferDialog, NullFileTransferDialog>();
-        if (OperatingSystem.IsLinux() && !wayland && hasXDisplay)
-            services.AddSingleton<IOsdNotification, XorgOsdNotification>();
+        if (OperatingSystem.IsLinux())
+        {
+            services.AddSingleton(sp => LinuxTransferDialog.Create(sp.GetRequiredService<ILoggerFactory>(), wayland, hasXDisplay));
+            services.AddSingleton(sp => LinuxOsd.Create(sp, wayland, hasXDisplay, profile.Mode));
+            // guarded again, as the platform analyzer does not follow the branch into a lambda
+            services.AddSingleton<IDropTargetResolver>(sp => OperatingSystem.IsLinux() && sp.GetService<BorrowableClipboard>() is { } clipboard && sp.GetService<IShortcutInjector>() is { } injector
+                ? new LinuxDropTargetResolver(clipboard, injector, sp.GetRequiredService<IOsdNotification>(),
+                    KeysReachApps(sp, profile.Mode, wayland),
+                    LinuxDropTargetResolver.DefaultStagingRoot(), TimeProvider.System, sp.GetRequiredService<ILogger<LinuxDropTargetResolver>>())
+                : new NullDropTargetResolver());
+        }
         else
+        {
+            services.AddSingleton<IFileTransferDialog, NullFileTransferDialog>();
             services.AddSingleton<IOsdNotification, NullOsdNotification>();
-        services.AddSingleton<IDropTargetResolver, NullDropTargetResolver>();
+            services.AddSingleton<IDropTargetResolver, NullDropTargetResolver>();
+        }
     }
     services.AddSingleton<FileTransferService>();
 
@@ -522,6 +545,15 @@ if (HydraConfig.HasScreenCountConditions(profiles))
 
 app.Run();
 processLock?.Dispose();
+
+// when a Linux copy's Ctrl+C or paste's Ctrl+V reaches the app: a master's cursor home (during a visit its grab takes
+// the keys) and, on Wayland, no transfer panel up, as it has the keyboard there (X11's never takes it)
+static Func<bool> KeysReachApps(IServiceProvider sp, Mode mode, bool wayland)
+{
+    var input = mode == Mode.Master ? sp.GetRequiredService<IPlatformInput>() : null;
+    var panel = wayland ? sp.GetRequiredService<IFileTransferDialog>() as LinuxTransferDialog : null;
+    return () => input is not { IsOnVirtualScreen: true } && panel is not { Showing: true };
+}
 
 // creates the platform-specific network detector for use before DI is set up
 static async Task<INetworkDetector> CreateDetector(MacNetworkState? macNetworkState, MacShieldProcess? macShield, IServiceCollection logServices)

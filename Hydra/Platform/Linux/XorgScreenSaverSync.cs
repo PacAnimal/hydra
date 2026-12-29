@@ -11,8 +11,12 @@ public sealed class XorgScreenSaverSync : PollingScreenSaverSync
     private readonly bool _hasDpms;  // DPMS available and functional
     private readonly nint _ssInfo;   // heap-allocated XScreenSaverInfo*
 
+    private readonly ILogger<XorgScreenSaverSync> _log;
+    private readonly Relay.IntervalGate _wakeLog = new(TimeSpan.FromSeconds(30));
+
     public XorgScreenSaverSync(ILogger<XorgScreenSaverSync> log) : base(log)
     {
+        _log = log;
         _display = XlibRuntime.OpenDisplay();
         if (_display == nint.Zero) return;
 
@@ -63,6 +67,14 @@ public sealed class XorgScreenSaverSync : PollingScreenSaverSync
         _ = NativeMethods.XFlush(_display);
     }
 
+    // an X server powers DPMS back on for XTest input, but not every driver does, and a blanked screensaver needs the reset
+    public override void WakeDisplayIfAsleep()
+    {
+        if (_display == nint.Zero || !(IsScreensaverOn() || IsDpmsOff())) return;
+        if (_wakeLog.TryEnter()) _log.LogInformation("Display asleep under remote input — waking it");
+        WakeDisplay();
+    }
+
     protected override bool IsScreensaverOn()
     {
         if (_hasSs && _ssInfo != nint.Zero)
@@ -83,6 +95,14 @@ public sealed class XorgScreenSaverSync : PollingScreenSaverSync
         }
 
         return false;
+    }
+
+    // with the screensaver off (xset s off) DPMS can still turn the monitor off, which IsScreensaverOn does not see
+    private bool IsDpmsOff()
+    {
+        if (!_hasDpms) return false;
+        NativeMethods.DPMSInfo(_display, out var level, out _);
+        return level != NativeMethods.DPMSModeOn;
     }
 
     // Probes DPMSForceLevel to detect servers that report DPMS as capable/enabled but fail ForceLevel

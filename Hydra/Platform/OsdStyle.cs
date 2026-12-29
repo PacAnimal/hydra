@@ -27,5 +27,8 @@ internal static class OsdStyle
 
     // centred across the screen, its bottom 10% of the screen's height above the screen's bottom
     internal static ScreenPoint Place(ScreenBounds screen, int width, int height) =>
-        new(screen.X + (screen.Width - width) / 2, screen.Y + screen.Height - height - (int)(screen.Height * 0.1));
+        new(screen.X + (screen.Width - width) / 2, screen.Y + screen.Height - height - BottomMargin(screen.Height));
+
+    // how far the OSD's bottom stands above the screen's
+    internal static int BottomMargin(int screenHeight) => (int)(screenHeight * 0.1);
 }

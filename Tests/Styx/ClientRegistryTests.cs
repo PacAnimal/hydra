@@ -7,6 +7,7 @@ namespace Tests.Styx;
 public class ClientRegistryTests
 {
     private const string LocalIp = "192.168.1.1";
+    private static readonly string[] ResolvedInOrder = ["a", "b", "a"];
 
     [Test]
     public void HostLookup_IsCaseInsensitiveAndNetworkScoped()
@@ -153,6 +154,41 @@ public class ClientRegistryTests
             Assert.That(registry.GetConnectionId(new NetworkKey(network, "x"), "host"), Is.EqualTo("a"));
             Assert.That(registry.GetConnectionId(new NetworkKey(network, "y"), "HOST"), Is.EqualTo("b"));
             Assert.That(registry.GetConnectionId(network, "host"), Is.Null);
+        }
+    }
+
+    [Test]
+    public void Resolve_NamesTheSenderAndEveryTargetOnItsNetwork_LeavingOutWhatIsNotThere()
+    {
+        var registry = new ClientRegistry(NullLogger<ClientRegistry>.Instance);
+        var network = Guid.NewGuid();
+        registry.Register("sender", network, "Sender", "10.0.0.1", LocalIp);
+        registry.Register("a", network, "Alpha", "10.0.0.2", LocalIp);
+        registry.Register("b", network, "Beta", "10.0.0.3", LocalIp);
+        registry.Register("elsewhere", Guid.NewGuid(), "Gamma", "10.0.0.4", LocalIp);
+        var targets = new List<string>();
+
+        var identity = registry.Resolve("sender", ["ALPHA", "", "missing", "Gamma", "beta", "alpha"], targets);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(identity?.HostName, Is.EqualTo("Sender"));
+            Assert.That(targets, Is.EqualTo(ResolvedInOrder), "in the sender's order, a name named twice reached twice");
+        }
+    }
+
+    [Test]
+    public void Resolve_ForASenderWithNoIdentity_FindsNothing()
+    {
+        var registry = new ClientRegistry(NullLogger<ClientRegistry>.Instance);
+        var network = Guid.NewGuid();
+        registry.Register("a", network, "Alpha", "10.0.0.2", LocalIp);
+        var targets = new List<string>();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(registry.Resolve("stranger", ["Alpha"], targets), Is.Null);
+            Assert.That(targets, Is.Empty);
         }
     }
 }

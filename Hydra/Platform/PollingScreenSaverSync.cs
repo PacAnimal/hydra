@@ -25,6 +25,9 @@ public abstract class PollingScreenSaverSync(ILogger log) : SimpleHostedService(
     // the Windows and Linux idle-timer pokes (SendInput / DPMSForceLevel) already power the displays back on
     public virtual void WakeDisplay() => ResetIdleTimer();
 
+    // Windows turns its displays back on for any SendInput, which the injected input itself is, so nothing to add
+    public virtual void WakeDisplayIfAsleep() { }
+
     protected void OnScreenLocked() => ScreenLocked?.Invoke();
     protected void OnScreenUnlocked() => ScreenUnlocked?.Invoke();
 

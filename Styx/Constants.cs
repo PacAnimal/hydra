@@ -22,6 +22,10 @@ public static class Constants
     // fed while its download has stalled, and every sender to it waits
     public const int PeerWriteDeadlineSeconds = 30;
     public const int MaxMessageMebiBytes = 32;
+    // a large hub message's first piece to its transport, each after it twice the last up to the largest; above the 64 KiB a
+    // payload is held in. A maximum-size message is then 16 of the largest, half the 32 arrays of a size a one-CPU pool keeps
+    public const int TransportFirstPieceBytes = 128 * 1024;
+    public const int TransportLargestPieceBytes = 2 * 1024 * 1024;
     // /relay runs a client's invocations one at a time, in the order they arrived. That is what keeps a pair of
     // peers in order (Styx.md §5.2) for a client that does not wait for each Send to complete.
     public const int MaxParallelInvocations = 1;

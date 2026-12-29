@@ -235,6 +235,18 @@ public abstract class DesktopPair(DesktopKind masterKind, DesktopKind slaveKind)
         await Hands.MoveBy(HomeOffsetX, ScreenHeight / 4);
     }
 
+    // a click on the master's app first, so it has the focus: kwin takes a selection only from a focused app, and keeps
+    // the last one when an unfocused app copies; text is what was copied, null for a png
+    protected async Task CopyOnMaster(object command, string reply, string? text)
+    {
+        await ClickOn(MasterProbe!);
+        await DesktopClipboard.Copy(MasterProbe!, MasterKind, MasterDesktop, command, reply, text);
+    }
+
+    // the slave's app copies; one that should hold kwin's selection is clicked on first, as CopyOnMaster does
+    protected Task CopyOnSlave(object command, string reply, string? text) =>
+        DesktopClipboard.Copy(SlaveProbe, SlaveKind, SlaveDesktop, command, reply, text);
+
     // clicks the left button and waits for the probe's press and release; the press, whose "at" is where the pointer was
     protected async Task<JsonElement> ClickOn(Probe probe)
     {

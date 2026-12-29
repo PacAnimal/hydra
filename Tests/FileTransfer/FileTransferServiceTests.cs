@@ -90,7 +90,7 @@ public class FileTransferServiceTests
     {
         var chunks = new List<(byte[] data, int seq)>();
         var sha = await TarGzStreamer.Compress([path],
-            (data, seq, _) => { chunks.Add((data, seq)); return ValueTask.CompletedTask; },
+            (data, seq, _) => { chunks.Add((data.ToArray(), seq)); return ValueTask.CompletedTask; },
             NoFileStart, CancellationToken.None);
         return (chunks, sha, chunks.Sum(c => (long)c.data.Length));
     }
@@ -171,7 +171,7 @@ public class FileTransferServiceTests
         await Simulate(MessageKind.FileTransferRequest, new FileTransferRequestMessage());
 
         // chunk and done from a different host — both dropped
-        await Simulate("wrong-host", MessageKind.FileTransferChunk, new FileTransferChunkMessage(0, [1, 2, 3]));
+        await Simulate("wrong-host", MessageKind.FileTransferChunk, new FileTransferChunkMessage(0, new byte[] { 1, 2, 3 }));
         await Simulate("wrong-host", MessageKind.FileTransferDone, new FileTransferDoneMessage(0, new byte[32]));
 
         // receiver still active — wrong-host messages did not finalize or disrupt it
@@ -727,6 +727,51 @@ public class FileTransferServiceTests
         Assert.That(_dialog.LastState, Is.EqualTo("completed"));
     }
 
+    // received into a fresh folder only this user can reach, never a shared one another user could plant a link in first
+    [Test]
+    public async Task FullReceiveFlow_ExtractsIntoAFreshPrivateFolder_ClearingOnesLeftBehind()
+    {
+        var destDir = Path.Combine(_tempRoot, "dest");
+        Directory.CreateDirectory(destDir);
+        var drop = new FakeDropTargetResolver(destDir);
+        using var service = new FileTransferService(_dialog, drop, NullLogger<FileTransferService>.Instance);
+
+        var stale = LeftBehind(FileTransferService.StaleTransferAge + TimeSpan.FromMinutes(1));
+        var live = LeftBehind(FileTransferService.StaleTransferAge - TimeSpan.FromMinutes(1));
+
+        try
+        {
+            var (chunks, sha, totalSent) = await ComputeChunks(CreateTempFile("a.txt", "a"));
+            await SimulateTransfer(service, _relay, "master", "a.txt", chunks, totalSent, sha);
+            (chunks, sha, totalSent) = await ComputeChunks(CreateTempFile("b.txt", "b"));
+            await SimulateTransfer(service, _relay, "master", "b.txt", chunks, totalSent, sha);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(drop.Moved.Select(m => m.Path).Distinct().Count(), Is.EqualTo(2));
+                Assert.That(drop.Moved.Select(m => Path.GetDirectoryName(m.Path)), Has.All.EqualTo(Path.TrimEndingDirectorySeparator(Path.GetTempPath())));
+                if (!OperatingSystem.IsWindows())
+                    Assert.That(drop.Moved.Select(m => m.Mode), Has.All.EqualTo(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute));
+                Assert.That(drop.Moved.Select(m => m.Path), Has.None.Matches<string>(Directory.Exists), "each removed once moved out of");
+                Assert.That(Directory.Exists(stale), Is.False, "what a killed receive left is removed by the next");
+                Assert.That(Directory.Exists(live), Is.True, "one another receive may still be filling is kept");
+            }
+        }
+        finally
+        {
+            Directory.Delete(live, recursive: true);
+        }
+    }
+
+    // a receive's folder last written to some time ago
+    private static string LeftBehind(TimeSpan ago)
+    {
+        var dir = Directory.CreateTempSubdirectory("hydra-transfer-").FullName;
+        File.WriteAllText(Path.Combine(dir, "partial"), "part of a file");
+        Directory.SetLastWriteTimeUtc(dir, DateTime.UtcNow - ago);
+        return dir;
+    }
+
     [Test]
     public async Task FullReceiveFlow_HashMismatch_ShowsError()
     {
@@ -739,6 +784,24 @@ public class FileTransferServiceTests
         await SimulateTransfer(service, _relay, "master", "data.txt", chunks, totalSent, new byte[32]);
 
         Assert.That(_dialog.LastState, Is.EqualTo("error"));
+    }
+
+    // a destination made for the transfer (Linux's staging) is let go of when the receive fails, never once delivered
+    [Test]
+    public async Task AFailedReceive_DiscardsItsDestination_ADeliveredOneDoesNot()
+    {
+        var destDir = Path.Combine(_tempRoot, "dest");
+        Directory.CreateDirectory(destDir);
+        var drop = new FakeDropTargetResolver(destDir);
+        using var service = new FileTransferService(_dialog, drop, NullLogger<FileTransferService>.Instance);
+
+        var (chunks, sha, totalSent) = await ComputeChunks(CreateTempFile("good.txt", "good"));
+        await SimulateTransfer(service, _relay, "master", "good.txt", chunks, totalSent, sha);
+        Assert.That(drop.Discarded, Is.Empty);
+
+        (chunks, _, totalSent) = await ComputeChunks(CreateTempFile("bad.txt", "bad"));
+        await SimulateTransfer(service, _relay, "master", "bad.txt", chunks, totalSent, new byte[32]);
+        Assert.That(drop.Discarded, Is.EqualTo([destDir]));
     }
 
     // -- watchdog / timeout --

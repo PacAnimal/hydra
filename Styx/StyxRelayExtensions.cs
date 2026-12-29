@@ -2,10 +2,12 @@ using ByteSizeLib;
 using Cathedral.Config;
 using Cathedral.Extensions;
 using Cathedral.Logging;
+using Cathedral.Serialization;
 using Cathedral.Utils;
 using Microsoft.AspNetCore.Connections.Features;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.AspNetCore.SignalR;
+using Microsoft.AspNetCore.SignalR.Protocol;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Styx.Filters;
 using Styx.Services;
@@ -68,11 +70,26 @@ public static class StyxRelayExtensions
                     foreach (var property in typeInfo.Properties)
                         property.IsRequired = false;
                 });
+            // a pooled payload, base64 as a byte[] is
+            options.PayloadSerializerOptions.Converters.Add(new SegmentedBufferJsonConverter());
         }).AddMessagePackProtocol(options =>
         {
             // members match in any casing; StyxWireFormatTests pins the encoding
             options.SerializerOptions = SaneMessagePack.InteropOptions;
         }).AddHubOptions<ParallelStyxHub>(hub => hub.MaximumParallelInvocationsPerClient = parallelInvocations);
+
+        services.WriteInLargePieces();
+    }
+
+    // every hub protocol registered so far, wrapped so it writes to a transport in large pieces
+    private static void WriteInLargePieces(this IServiceCollection services)
+    {
+        foreach (var registered in services.Where(service => service.ServiceType == typeof(IHubProtocol)).ToList())
+        {
+            var type = registered.ImplementationType ?? throw new InvalidOperationException($"a hub protocol registered as {registered}");
+            services.Remove(registered);
+            services.AddSingleton<IHubProtocol>(provider => new LargePieceHubProtocol((IHubProtocol)ActivatorUtilities.CreateInstance(provider, type)));
+        }
     }
 
     // both relay paths, on every host, so one cannot exist without the other
